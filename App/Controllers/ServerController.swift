@@ -2657,6 +2657,15 @@ actor ServerNetworkManager {
                 )
             }
 
+            if let refusal = EngineCatalog.shared.engineGatedRefusal(for: params.name) {
+                log.notice("Tool call rejected: \(params.name) needs the Notes engine, which this build doesn't bundle")
+                await record(.denied, detail: "Notes engine not bundled")
+                return CallTool.Result(
+                    content: [.text(text: refusal, annotations: nil, _meta: nil)],
+                    isError: true
+                )
+            }
+
             // The person switched off the tool that replaces this engine tool, so it stays off too.
             if let refusal = EngineCatalog.shared.switchedOffRefusal(
                 for: params.name,

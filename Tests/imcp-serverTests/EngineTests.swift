@@ -1179,6 +1179,48 @@ final class EngineGuardTests: XCTestCase {
         XCTAssertNil(catalog.listHoldRefusal(for: "notes_search", listsHidden: true))
     }
 
+    // MARK: - A tool that needs an engine no build bundles
+
+    func testNotesDeleteFolderIsRefusedWhenTheNotesEngineIsNotBundled() throws {
+        let defaults = try XCTUnwrap(TestDefaults.suite(named: "EngineTests-\(UUID().uuidString)"))
+        let catalog = EngineCatalog(bundled: [], defaults: defaults)
+        XCTAssertFalse(catalog.isBundled(EngineCatalog.notesEngine))
+        XCTAssertEqual(
+            catalog.engineGatedRefusal(for: "notes_delete_folder"),
+            "notes_delete_folder can't run in this copy of iMCP+: "
+                + "it deletes folders through the Notes engine in iMCP+ Helper, and no current build bundles that engine. "
+                + "Nothing was changed. Delete the folder in the Notes app, moving its notes out first."
+        )
+    }
+
+    func testNotesDeleteFolderIsNotEngineGatedWhenTheNotesEngineIsBundled() throws {
+        let defaults = try XCTUnwrap(TestDefaults.suite(named: "EngineTests-\(UUID().uuidString)"))
+        let catalog = EngineCatalog(bundled: ["notes"], defaults: defaults)
+        XCTAssertTrue(catalog.isBundled(EngineCatalog.notesEngine))
+        XCTAssertNil(catalog.engineGatedRefusal(for: "notes_delete_folder"))
+    }
+
+    func testTheEngineGateRefusesNoOtherToolWhenTheNotesEngineIsNotBundled() throws {
+        let defaults = try XCTUnwrap(TestDefaults.suite(named: "EngineTests-\(UUID().uuidString)"))
+        let catalog = EngineCatalog(bundled: [], defaults: defaults)
+        for tool in ["notes_create_folder", "notes_create_smart_folder", "notes_delete_smart_folder", "notes_status"] {
+            XCTAssertNil(catalog.engineGatedRefusal(for: tool), tool)
+        }
+    }
+
+    func testARetiredToolStillRefusesThroughRetirementAndNotTheEngineGate() throws {
+        // `ServerController` checks retirement first, so a retired name keeps its retirement
+        // refusal, and `notes_delete_folder` is not retired, so the engine gate can answer it.
+        let defaults = try XCTUnwrap(TestDefaults.suite(named: "EngineTests-\(UUID().uuidString)"))
+        let catalog = EngineCatalog(bundled: [], defaults: defaults)
+        XCTAssertEqual(
+            catalog.retirementRefusal(for: "notes_doctor"),
+            "notes_doctor was retired. Use notes_status instead."
+        )
+        XCTAssertNil(catalog.engineGatedRefusal(for: "notes_doctor"))
+        XCTAssertNil(catalog.retirementRefusal(for: "notes_delete_folder"))
+    }
+
     func testEngineAccessLeavesOutHeldAndRetiredToolsLikeTheToolList() throws {
         let defaults = try XCTUnwrap(TestDefaults.suite(named: "EngineTests-\(UUID().uuidString)"))
         let tools = ["reminders_today_numbered", "reminders_read", "reminders_run"].map {

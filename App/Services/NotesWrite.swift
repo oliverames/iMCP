@@ -22,7 +22,7 @@ extension NotesService {
     var tools: [Tool] {
         let attachmentGuard = NotesAttachmentGuard.live(reader: attachmentReader)
         // An explicit `return` below turns off the protocol's result builder.
-        let own: [Tool] =
+        let ownTools: [Tool] =
             readTools
             + NotesWriteTools.tools(
                 runner: AppleNotesScriptRunner(),
@@ -48,6 +48,14 @@ extension NotesService {
             )
             + NotesPrivateTools.tools(editor: NotesTopoEditing(), attachmentGuard: attachmentGuard)
             + NotesParagraphLinkTools.tools
+        // `notes_delete_folder` deletes folders through the Notes engine, which no current
+        // build bundles, so it isn't offered until a build carries that engine again.
+        // Its definition and write-tool name stay, and a stale call is refused in
+        // `ServerController` (see `EngineCatalog.engineGatedRefusal(for:)`).
+        let own =
+            EngineCatalog.shared.isBundled(EngineCatalog.notesEngine)
+            ? ownTools
+            : ownTools.filter { $0.name != "notes_delete_folder" }
         // The workspace dispatcher (`notes_mutate_workspace`) runs the
         // native tools above directly — never an engine tool, and never
         // itself — so its provider sees this list and nothing else.

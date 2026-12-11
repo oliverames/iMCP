@@ -741,7 +741,7 @@ final class ListedToolsShapeTests: XCTestCase {
         "notes_append", "notes_append_rich", "notes_attachment_bytes", "notes_attachment_image",
         "notes_attachments", "notes_batch_delete", "notes_batch_move", "notes_checklist",
         "notes_create", "notes_create_folder", "notes_create_markdown", "notes_create_smart_folder",
-        "notes_deep_link", "notes_default_location", "notes_delete", "notes_delete_folder",
+        "notes_deep_link", "notes_default_location", "notes_delete",
         "notes_delete_saved_search", "notes_delete_smart_folder", "notes_delete_template",
         "notes_edit", "notes_export", "notes_export_to_downloads", "notes_fetch",
         "notes_folder_tree", "notes_folders", "notes_get", "notes_link", "notes_list_attachments",

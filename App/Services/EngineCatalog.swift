@@ -515,6 +515,14 @@ final class EngineCatalog: @unchecked Sendable {
             + "and \(tool) can't leave them out, so these tools are off until every list is shared again."
     }
 
+    /// Why a call to this tool is refused because the engine it needs isn't bundled, or `nil` if it is.
+    func engineGatedRefusal(for tool: String) -> String? {
+        guard tool == "notes_delete_folder", !isBundled(Self.notesEngine) else { return nil }
+        return "notes_delete_folder can't run in this copy of iMCP+: "
+            + "it deletes folders through the Notes engine in iMCP+ Helper, and no current build bundles that engine. "
+            + "Nothing was changed. Delete the folder in the Notes app, moving its notes out first."
+    }
+
     /// Why a call to this tool is refused because the tool is retired, or `nil` if it isn't.
     /// The Reminders engine's tools refuse from the built-in map too, now that the engine is gone,
     /// and the Notes and Mail engines' covered tools refuse from theirs ahead of them,

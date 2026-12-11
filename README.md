@@ -1363,7 +1363,7 @@ They create notes and folders (`notes_create`, `notes_create_folder`),
 edit notes (`notes_update`, `notes_append`),
 and move, rename, and delete them
 (`notes_move`, `notes_delete`, `notes_batch_move`, `notes_batch_delete`,
-`notes_rename_folder`, `notes_delete_folder`).
+`notes_rename_folder`).
 A deleted note goes to Recently Deleted and is never erased for good,
 and a folder that holds anything is deleted only when the client says so.
 `notes_update` replaces a note's text, and scripting rewrites the whole body,
@@ -1390,7 +1390,9 @@ Recently Deleted that has attachments out through Notes' own recover code instea
 Every move or delete of a note with attachments saves their details first
 (`~/Library/Application Support/iMCP/NotesAttachmentBackups`) and reads them again afterwards.
 Notes' scripting can't delete an iCloud folder (it reports success and leaves the folder),
-so `notes_delete_folder` deletes folders through iMCP+ Helper and is refused, with nothing changed, without it.
+so `notes_delete_folder` needs the bundled Notes engine, which no current build carries.
+The tool isn't offered, and a call to it is refused with nothing changed; delete the folder
+in the Notes app, moving its notes out first.
 With `deleteContents`, every note in the folder and the folders inside it is read and backed up first
 (nothing changes if one can't be), then goes to Recently Deleted with `notes_delete`'s checks;
 the run stops at the first note that can't be moved safely, before any folder is deleted.
