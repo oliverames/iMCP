@@ -522,11 +522,26 @@ final class ServerController: ObservableObject {
     // MARK: - Disabled Tools Management
     var disabledTools: Set<String> {
         get {
-            (try? JSONDecoder().decode(Set<String>.self, from: disabledToolsData)) ?? []
+            guard !disabledToolsData.isEmpty else { return [] }
+            do {
+                return try JSONDecoder().decode(Set<String>.self, from: disabledToolsData)
+            } catch {
+                log.error(
+                    "Couldn't decode the disabled tools, so every tool reads as enabled: \(error.localizedDescription, privacy: .private)"
+                )
+                return []
+            }
         }
         set {
             objectWillChange.send()
-            disabledToolsData = (try? JSONEncoder().encode(newValue)) ?? Data()
+            do {
+                disabledToolsData = try JSONEncoder().encode(newValue)
+            } catch {
+                log.error(
+                    "Couldn't encode the disabled tools, so they won't persist: \(error.localizedDescription, privacy: .private)"
+                )
+                disabledToolsData = Data()
+            }
             disabledToolsGeneration += 1
             let generation = disabledToolsGeneration
             Task { await networkManager.updateDisabledTools(newValue, generation: generation) }
