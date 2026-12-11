@@ -496,6 +496,17 @@ final class ResultCardsTests: XCTestCase {
         }
     }
 
+    func testRetiredEngineNamesGetNoCardOfTheirOwn() {
+        // Retired engine tools are refused by EngineCatalog and never listed, so no widget config
+        // can resolve them; a stray one gets the generic field list, never another tool's card.
+        for name in ["mail_doctor", "mail_capabilities", "mail_cli", "mail_run", "notes_fetch_image"] {
+            XCTAssertEqual(AppWidget.kind(forTool: name), "auto", name)
+        }
+        // Their native replacements keep their own kinds.
+        XCTAssertEqual(AppWidget.kind(forTool: "mail_status"), "mail-checks")
+        XCTAssertNil(AppWidget.kind(forTool: "notes_attachment_image"))
+    }
+
     func testPhoneResultTextFallsBackToStructuredContent() throws {
         let long = String(repeating: "QUJD", count: 300)
         let result = MCP.CallTool.Result(

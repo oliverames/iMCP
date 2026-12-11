@@ -84,7 +84,7 @@ enum AppWidget: String, CaseIterable, Sendable {
     static func kind(forTool name: String) -> String? {
         let binary = [
             "capture_", "photo", "_audio_fetch", "messages_attachment_read", "mail_attachment_fetch",
-            "notes_fetch_image", "notes_attachment_image", "notes_attachment_bytes", "maps_generate", "files_read",
+            "notes_attachment_image", "notes_attachment_bytes", "maps_generate", "files_read",
         ]
         if binary.contains(where: { name.hasPrefix($0) || name.hasSuffix($0) || name == $0 }) { return nil }
         switch name {
@@ -106,8 +106,9 @@ enum AppWidget: String, CaseIterable, Sendable {
             "mail_messages_attachments", "mail_messages_unsubscribe_info":
             return "mail-message"
         case "mail_draft_create", "mail_reply_draft", "mail_forward_draft": return "mail-draft"
-        case "mail_doctor", "mail_capabilities", "mail_status", "mail_index_schema": return "mail-checks"
-        case "mail_cli", "mail_run": return "mail-output"
+        // The retired engine names (`mail_doctor`, `mail_capabilities`, `mail_cli`, `mail_run`) have no case:
+        // EngineCatalog refuses them, and their native replacements draw their own cards (`mail_status` below).
+        case "mail_status", "mail_index_schema": return "mail-checks"
         case "mail_rules", "mail_rules_list": return "collection:Rules"
         case "mail_signatures", "mail_signatures_list": return "collection:Signatures"
         case "mail_templates", "mail_templates_list": return "collection:Templates"
