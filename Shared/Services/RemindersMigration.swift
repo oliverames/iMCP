@@ -28,7 +28,7 @@ enum RemindersMigration {
 
     /// What each step introduces, by step number (the milestone of the plan).
     /// The engine tools keep the names they had when the step shipped (the `remctl_` prefix):
-    /// this migration runs before `EngineToolRenames`, which moves the switches to the names that iMCP offers now.
+    /// this migration runs before `ToolNameMigration`, which moves the switches to the names iMCP offered after the rename.
     static let steps: [Int: [Step]] = [
         // M1: lists, groups, pins, and sharees. The reads are covered by remctl_get_list and the read-only
         // command line; pinning was a command of the free-form command tool.

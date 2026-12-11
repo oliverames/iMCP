@@ -1243,6 +1243,9 @@ final class OAuthAuthority: @unchecked Sendable {
             guard publicResources.contains(grant.resource) else { return nil }
             var clean = grant
             clean.clientName = ClientName.sanitized(grant.clientName)
+            // A Mac that hasn't taken the rename move yet can send a grant whose custom tools
+            // still carry former names; it arrives here after launch, so rename at this border.
+            clean.permissions = clean.permissions.renamingTools()
             return clean
         }
     }
@@ -1459,12 +1462,21 @@ final class OAuthAuthority: @unchecked Sendable {
                 grants[index].refreshUsedAt = loadedAt
                 stamped = true
             }
+            // A grant saved before an engine tool took a new name keeps its tools under the new
+            // name. The move is idempotent, so a later load saves nothing for it.
+            for index in grants.indices {
+                let renamed = grants[index].permissions.renamingTools()
+                if renamed != grants[index].permissions {
+                    grants[index].permissions = renamed
+                    stamped = true
+                }
+            }
             if stamped {
                 do {
                     try storage.save(grants)
                 } catch {
                     log.error(
-                        "Failed to save when OAuth grants were last refreshed: \(String(describing: error), privacy: .public)"
+                        "Failed to save OAuth grants after updating them on load: \(String(describing: error), privacy: .public)"
                     )
                 }
             }

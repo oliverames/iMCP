@@ -555,7 +555,7 @@ private struct AccessTokenEditor: View {
         self.token = token
         self.save = save
         _name = State(initialValue: token?.name ?? "")
-        switch (token?.permissions ?? .readOnly).renamingTools(EngineCatalog.shared.renames) {
+        switch token?.permissions ?? .readOnly {
         case .readOnly:
             _access = State(initialValue: .readOnly)
             _customTools = State(initialValue: [])

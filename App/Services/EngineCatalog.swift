@@ -27,8 +27,6 @@ final class EngineCatalog: @unchecked Sendable {
 
     private let bundled: Set<String>
     private let specs: [EngineSpec]
-    /// For each name that iMCP offered for an engine tool before, the name that it offers now.
-    let renames: [String: String]
     private let defaults: UserDefaults
     private let lock = NSLock()
     private var cache: [String: [EngineTool]] = [:]
@@ -52,7 +50,6 @@ final class EngineCatalog: @unchecked Sendable {
     ) {
         self.bundled = bundled
         self.specs = specs
-        self.renames = EngineToolRenames.renames(in: specs)
         self.defaults = defaults
         self.launcher = launcher
         self.transport = transport
@@ -62,7 +59,7 @@ final class EngineCatalog: @unchecked Sendable {
             {
                 // A list saved under names that the engine no longer uses would offer tools whose switches
                 // moved to the new names, so it waits for the helper's list, with what went with it.
-                if tools.contains(where: { renames[$0.name] != nil }) { continue }
+                if tools.contains(where: { ToolNameMigration.renames[$0.name] != nil }) { continue }
                 cache[engine] = tools
             }
             if let data = defaults.data(forKey: Self.surfaceKey(engine)),
@@ -90,11 +87,6 @@ final class EngineCatalog: @unchecked Sendable {
     }
 
     func isBundled(_ engine: String) -> Bool { bundled.contains(engine) }
-
-    /// The name that iMCP offers now for a tool that may have had another name before.
-    func currentName(for tool: String) -> String {
-        EngineToolRenames.currentName(for: tool, renames: renames)
-    }
 
     /// The app that an engine sends Apple events to when it changes something.
     ///
@@ -873,58 +865,187 @@ final class EngineCatalog: @unchecked Sendable {
     }
 }
 
-/// Carries the person's per-tool switches over when an engine's tools take new names.
+/// Carries persisted tool names over from the names iMCP offered engine tools under before.
 ///
-/// Each engine's description lists the names that iMCP offered for its tools before (`formerNames`).
-/// A tool that was switched off under its old name stays off under the new one. The move runs at every launch
-/// and changes nothing once no old name is left, so it also picks up a description that a later build brings.
-/// It never switches a tool on.
-enum EngineToolRenames {
+/// No build bundles engines now, so no manifest supplies this map. It is the union of the
+/// `formerNames` maps the last bundled manifests carried: the Reminders engine's 29 `remctl_`
+/// names and the Notes and Mail engines' `notesctl_` and `mailctl_` names from `lib/tool_names.py`
+/// in oliverames/imcp-engines (through dd9c075^, the last commit that assembled them).
+/// A tool that was switched off, or allowed by a token, under its old name stays so under the
+/// name iMCP offered the engine tool under after the rename. It never switches a tool on.
+///
+/// The move is naturally idempotent: no value in the map is also a key, so once no old name is
+/// left it changes nothing. That matters because the hub can deliver another Mac's switches
+/// after launch, so the move runs at launch and again when a synced value arrives, with no
+/// run-once stamp that would skip the late arrival.
+enum ToolNameMigration {
     /// The per-tool switches, as `ServerController` stores them: a JSON set of the names that are off.
     static let disabledToolsKey = RemindersMigration.disabledToolsKey
-    /// More renames than this in a chain means the descriptions loop, so the name is left as it is.
-    private static let maximumChain = 8
 
-    /// The current name for each former name that the engines' descriptions list.
-    static func renames(in specs: [EngineSpec]) -> [String: String] {
-        var renames: [String: String] = [:]
-        for spec in specs {
-            for (old, new) in spec.formerNames ?? [:] where old != new { renames[old] = new }
-        }
-        return renames
+    /// For each name that iMCP offered for an engine tool before, the name that it offered after.
+    static let renames: [String: String] = [
+        "remctl_create_list": "reminders_create_list",
+        "remctl_create_reminder": "reminders_create_reminder",
+        "remctl_delete_reminder": "reminders_delete_reminder",
+        "remctl_doctor": "reminders_doctor",
+        "remctl_export_attachment": "reminders_export_attachment",
+        "remctl_export_remctl_file": "reminders_export_file",
+        "remctl_flagged": "reminders_flagged_numbered",
+        "remctl_get_list": "reminders_get_list",
+        "remctl_get_reminder": "reminders_get_reminder",
+        "remctl_lists": "reminders_lists_numbered",
+        "remctl_overdue": "reminders_overdue_numbered",
+        "remctl_preview_smart_filter": "reminders_preview_smart_filter",
+        "remctl_read": "reminders_read",
+        "remctl_recently_deleted": "reminders_recently_deleted_numbered",
+        "remctl_resolve_location": "reminders_geocode_address",
+        "remctl_restore_reminder": "reminders_restore_reminder",
+        "remctl_run": "reminders_run",
+        "remctl_search": "reminders_search_numbered",
+        "remctl_set_completion": "reminders_set_completion",
+        "remctl_set_flagged": "reminders_set_flagged",
+        "remctl_show_list": "reminders_show_list",
+        "remctl_today": "reminders_today_numbered",
+        "remctl_upcoming": "reminders_upcoming_numbered",
+        "remctl_update_list": "reminders_update_list",
+        "remctl_update_reminder": "reminders_update_reminder",
+        "remctl_workspace_attach_image": "reminders_workspace_attach_image",
+        "remctl_workspace_detail": "reminders_workspace_detail",
+        "remctl_workspace_mutate": "reminders_workspace_mutate",
+        "remctl_workspace_query": "reminders_workspace_query",
+        "notesctl_accounts": "notes_account_identifiers",
+        "notesctl_add_content": "notes_add_content",
+        "notesctl_add_tags": "notes_add_tags",
+        "notesctl_apply_batch": "notes_apply_batch",
+        "notesctl_apply_change": "notes_apply_change",
+        "notesctl_apply_delete_table_row": "notes_apply_delete_table_row",
+        "notesctl_apply_drawing": "notes_apply_drawing",
+        "notesctl_apply_edit": "notes_apply_edit",
+        "notesctl_apply_prune_table": "notes_apply_prune_table",
+        "notesctl_attach_file": "notes_attach_file",
+        "notesctl_attachments": "notes_attachment_identifiers",
+        "notesctl_capabilities": "notes_capabilities",
+        "notesctl_check": "notes_check",
+        "notesctl_checklist_add": "notes_checklist_add",
+        "notesctl_cli": "notes_cli",
+        "notesctl_create": "notes_create_from_blocks",
+        "notesctl_create_with_attachment": "notes_create_with_attachment",
+        "notesctl_delete_search": "notes_delete_search",
+        "notesctl_doctor": "notes_doctor",
+        "notesctl_export_notes": "notes_export_notes",
+        "notesctl_fetch_image": "notes_fetch_image",
+        "notesctl_folders": "notes_folder_identifiers",
+        "notesctl_import_markdown": "notes_import_markdown",
+        "notesctl_links": "notes_links",
+        "notesctl_mkfolder": "notes_mkfolder",
+        "notesctl_move": "notes_move_reviewed",
+        "notesctl_open_link": "notes_open_link",
+        "notesctl_pin": "notes_pin_by_uuid",
+        "notesctl_preview_add_content": "notes_preview_add_content",
+        "notesctl_preview_attach_file": "notes_preview_attach_file",
+        "notesctl_preview_batch": "notes_preview_batch",
+        "notesctl_preview_change": "notes_preview_change",
+        "notesctl_preview_delete_table_row": "notes_preview_delete_table_row",
+        "notesctl_preview_drawing": "notes_preview_drawing",
+        "notesctl_preview_edit": "notes_preview_edit",
+        "notesctl_preview_prune_table": "notes_preview_prune_table",
+        "notesctl_preview_trash": "notes_preview_trash",
+        "notesctl_read": "notes_read_command",
+        "notesctl_recent": "notes_recent",
+        "notesctl_remove_tags": "notes_remove_tags",
+        "notesctl_reveal": "notes_reveal",
+        "notesctl_run": "notes_run",
+        "notesctl_save_attachment": "notes_save_to_downloads",
+        "notesctl_save_search": "notes_save_search",
+        "notesctl_saved_searches": "notes_saved_searches",
+        "notesctl_search": "notes_search",
+        "notesctl_show": "notes_read_blocks",
+        "notesctl_table": "notes_decode_tables",
+        "notesctl_tags": "notes_detected_tags",
+        "notesctl_transcribe": "notes_transcribe",
+        "notesctl_trash": "notes_trash",
+        "notesctl_uncheck": "notes_uncheck",
+        "notesctl_unpin": "notes_unpin",
+        "notesctl_workspace_mutate": "notes_workspace_mutate",
+        "notesctl_workspace_query": "notes_workspace_query",
+        "mailctl_accounts": "mail_accounts",
+        "mailctl_archive": "mail_archive",
+        "mailctl_attachment_fetch": "mail_attachment_fetch",
+        "mailctl_attachments": "mail_attachments",
+        "mailctl_body": "mail_body",
+        "mailctl_capabilities": "mail_capabilities",
+        "mailctl_categories": "mail_categories",
+        "mailctl_cli": "mail_cli",
+        "mailctl_doctor": "mail_doctor",
+        "mailctl_draft_create": "mail_draft_create",
+        "mailctl_drafts": "mail_drafts",
+        "mailctl_flag": "mail_flag",
+        "mailctl_flagged": "mail_flagged",
+        "mailctl_follow_up": "mail_follow_up",
+        "mailctl_forward_draft": "mail_forward_draft",
+        "mailctl_headers": "mail_headers",
+        "mailctl_inbox": "mail_inbox",
+        "mailctl_info": "mail_info",
+        "mailctl_links": "mail_links",
+        "mailctl_mailbox_create": "mail_mailbox_create",
+        "mailctl_mailboxes": "mail_mailboxes",
+        "mailctl_mark_read": "mail_mark_read",
+        "mailctl_move": "mail_move",
+        "mailctl_recent": "mail_recent",
+        "mailctl_remind_me": "mail_remind_me",
+        "mailctl_reply_draft": "mail_reply_draft",
+        "mailctl_rule_set_enabled": "mail_rule_set_enabled",
+        "mailctl_rules": "mail_rules",
+        "mailctl_run": "mail_run",
+        "mailctl_search": "mail_search",
+        "mailctl_show": "mail_show",
+        "mailctl_signatures": "mail_signatures",
+        "mailctl_smart_mailboxes": "mail_smart_mailboxes",
+        "mailctl_stats": "mail_stats",
+        "mailctl_summaries": "mail_summaries",
+        "mailctl_template_save": "mail_template_save",
+        "mailctl_templates": "mail_templates",
+        "mailctl_thread": "mail_thread",
+        "mailctl_unread": "mail_unread",
+        "mailctl_unsubscribe_info": "mail_unsubscribe_info",
+        "mailctl_urgent": "mail_urgent",
+    ]
+
+    /// The name that iMCP offered an engine tool under after the rename, or the name itself.
+    static func currentName(for name: String) -> String {
+        renames[name] ?? name
     }
 
-    /// The name that iMCP offers now for a tool that may have had another name before.
-    static func currentName(for name: String, renames: [String: String]) -> String {
-        var current = name
-        for _ in 0 ..< maximumChain {
-            guard let next = renames[current] else { return current }
-            current = next
-        }
-        return name
-    }
-
-    /// The switched-off tools under the names that iMCP offers now. Pure.
-    static func renaming(_ disabled: Set<String>, renames: [String: String]) -> Set<String> {
-        Set(disabled.map { currentName(for: $0, renames: renames) })
+    /// The given tool names under the names that iMCP offered after the rename. Pure.
+    static func renaming(_ names: Set<String>) -> Set<String> {
+        Set(names.map(currentName(for:)))
     }
 
     /// Renames the stored switches. Returns each old name that it replaced, with its new name.
     @discardableResult
-    static func migrate(renames: [String: String], defaults: UserDefaults = .standard) -> [String: String] {
-        guard !renames.isEmpty,
-            let data = defaults.data(forKey: disabledToolsKey),
+    static func migrateDisabledTools(defaults: UserDefaults = .standard) -> [String: String] {
+        guard let data = defaults.data(forKey: disabledToolsKey),
             let stored = try? JSONDecoder().decode(Set<String>.self, from: data)
         else { return [:] }
         var moved: [String: String] = [:]
         for name in stored {
-            let current = currentName(for: name, renames: renames)
+            let current = currentName(for: name)
             if current != name { moved[name] = current }
         }
-        guard !moved.isEmpty, let encoded = try? JSONEncoder().encode(renaming(stored, renames: renames)) else {
+        guard !moved.isEmpty, let encoded = try? JSONEncoder().encode(renaming(stored)) else {
             return [:]
         }
         defaults.set(encoded, forKey: disabledToolsKey)
         return moved
+    }
+
+    /// The given stored switches with former names renamed, or the data unchanged when it
+    /// holds no former name (or isn't a JSON set of names, which the caller stores as it was).
+    static func renamingDisabledTools(_ data: Data) -> Data {
+        guard let stored = try? JSONDecoder().decode(Set<String>.self, from: data)
+        else { return data }
+        let renamed = renaming(stored)
+        guard renamed != stored, let encoded = try? JSONEncoder().encode(renamed) else { return data }
+        return encoded
     }
 }

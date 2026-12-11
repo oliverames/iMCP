@@ -246,6 +246,28 @@ final class AccessTokenTests: XCTestCase {
         XCTAssertTrue(AccessTokenStore(storage: storage, defaults: defaults).all.isEmpty)
     }
 
+    func testStoreMigratesFormerToolNamesInCustomPermissionsAtLoad() throws {
+        let suite = "RemoteAccessTests.\(UUID())"
+        let defaults = try XCTUnwrap(TestDefaults.suite(named: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let storage = InMemoryAccessTokenStorage()
+        let (token, _) = AccessToken.make(
+            name: "Laptop",
+            permissions: .custom(["remctl_today", "notesctl_search", "mail_draft_create"])
+        )
+        try storage.save([token])
+
+        let store = AccessTokenStore(storage: storage, defaults: defaults)
+        let migrated: ToolPermissions = .custom(["reminders_today_numbered", "notes_search", "mail_draft_create"])
+        XCTAssertEqual(store.token(id: token.id)?.permissions, migrated)
+        // The move is saved, so a new store finds the token already renamed and saves nothing new.
+        XCTAssertEqual(storage.tokens.first?.permissions, migrated)
+        XCTAssertEqual(
+            AccessTokenStore(storage: storage, defaults: defaults).token(id: token.id)?.permissions,
+            migrated
+        )
+    }
+
     func testRerollReplacesSecretAndKeepsSettings() throws {
         let suite = "RemoteAccessTests.\(UUID())"
         let defaults = try XCTUnwrap(TestDefaults.suite(named: suite))

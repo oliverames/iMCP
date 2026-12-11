@@ -133,28 +133,23 @@ enum ToolPermissions: Codable, Hashable, Sendable {
     case readOnly
     /// Every tool, including tools that later versions add.
     case allTools
-    /// Only the tools with these names. A name that an engine tool had before stands for the tool's name now
-    /// (see `EngineCatalog.renames`), so a token saved before a rename keeps its tools.
+    /// Only the tools with these names.
     case custom(Set<String>)
 
     func allows(_ tool: Tool) -> Bool {
-        allows(tool, renames: EngineCatalog.shared.renames)
-    }
-
-    func allows(_ tool: Tool, renames: [String: String]) -> Bool {
         switch self {
         case .readOnly: tool.annotations.readOnlyHint == true
         case .allTools: true
-        case .custom(let names):
-            names.contains(tool.name)
-                || names.contains { EngineToolRenames.currentName(for: $0, renames: renames) == tool.name }
+        case .custom(let names): names.contains(tool.name)
         }
     }
 
-    /// These permissions with each tool under the name that iMCP offers now.
-    func renamingTools(_ renames: [String: String]) -> ToolPermissions {
+    /// These permissions with each custom tool under the name iMCP offered the engine tool under
+    /// after its rename, so a token saved before the rename keeps its tools once its store is
+    /// migrated at load (see `ToolNameMigration`).
+    func renamingTools() -> ToolPermissions {
         guard case .custom(let names) = self else { return self }
-        return .custom(EngineToolRenames.renaming(names, renames: renames))
+        return .custom(ToolNameMigration.renaming(names))
     }
 
     /// The tool names that these permissions allow, out of the given tools.
@@ -437,6 +432,24 @@ final class AccessTokenStore: @unchecked Sendable {
         guard force || loadError != nil else { return }
         do {
             tokens = try storage.load()
+            // A token saved before an engine tool took a new name keeps its tools under the new
+            // name. The move is idempotent, so a later read saves nothing. Tokens are never
+            // synced, so no later arrival needs the move again.
+            let migrated = tokens.map { token in
+                var token = token
+                token.permissions = token.permissions.renamingTools()
+                return token
+            }
+            if migrated != tokens {
+                tokens = migrated
+                do {
+                    try storage.save(tokens)
+                } catch {
+                    Logger.server.error(
+                        "Failed to save access tokens after renaming their tools: \(String(describing: error), privacy: .public)"
+                    )
+                }
+            }
             loadError = nil
         } catch {
             if loadError == nil {

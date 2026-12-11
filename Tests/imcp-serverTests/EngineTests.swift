@@ -647,55 +647,98 @@ final class EngineGuardTests: XCTestCase {
 
     func testSwitchedOffToolsFollowTheirNewNamesOnce() throws {
         let defaults = try XCTUnwrap(TestDefaults.suite(named: "EngineTests-\(UUID().uuidString)"))
-        let renames = ["remctl_today": "reminders_today_numbered", "remctl_get_list": "reminders_get_list"]
-        let stored: Set<String> = ["remctl_today", "reminders_update", "notes_search"]
-        defaults.set(try JSONEncoder().encode(stored), forKey: EngineToolRenames.disabledToolsKey)
-        let moved = EngineToolRenames.migrate(renames: renames, defaults: defaults)
-        XCTAssertEqual(moved, ["remctl_today": "reminders_today_numbered"])
-        let data = try XCTUnwrap(defaults.data(forKey: EngineToolRenames.disabledToolsKey))
+        let stored: Set<String> = ["remctl_today", "notesctl_search", "mailctl_draft_create", "reminders_update"]
+        defaults.set(try JSONEncoder().encode(stored), forKey: ToolNameMigration.disabledToolsKey)
+        let moved = ToolNameMigration.migrateDisabledTools(defaults: defaults)
+        XCTAssertEqual(
+            moved,
+            [
+                "remctl_today": "reminders_today_numbered",
+                "notesctl_search": "notes_search",
+                "mailctl_draft_create": "mail_draft_create",
+            ]
+        )
+        let data = try XCTUnwrap(defaults.data(forKey: ToolNameMigration.disabledToolsKey))
         let disabled = try JSONDecoder().decode(Set<String>.self, from: data)
         // Nothing is switched on, and a tool that kept its name keeps its switch.
-        XCTAssertEqual(disabled, ["reminders_today_numbered", "reminders_update", "notes_search"])
-        XCTAssertEqual(EngineToolRenames.migrate(renames: renames, defaults: defaults), [:])
-        XCTAssertEqual(EngineToolRenames.currentName(for: "a", renames: ["a": "b", "b": "c"]), "c")
-        XCTAssertEqual(EngineToolRenames.currentName(for: "a", renames: ["a": "b", "b": "a"]), "a")
+        XCTAssertEqual(
+            disabled,
+            ["reminders_today_numbered", "notes_search", "mail_draft_create", "reminders_update"]
+        )
+        // Applying the move again changes nothing: no value in the map is also a key.
+        XCTAssertEqual(ToolNameMigration.migrateDisabledTools(defaults: defaults), [:])
+        let again = try XCTUnwrap(defaults.data(forKey: ToolNameMigration.disabledToolsKey))
+        XCTAssertEqual(try JSONDecoder().decode(Set<String>.self, from: again), disabled)
+        XCTAssertEqual(
+            ToolNameMigration.renaming(ToolNameMigration.renaming(stored)),
+            ToolNameMigration.renaming(stored)
+        )
+        XCTAssertTrue(Set(ToolNameMigration.renames.keys).isDisjoint(with: ToolNameMigration.renames.values))
+        XCTAssertEqual(ToolNameMigration.currentName(for: "reminders_today"), "reminders_today")
+        // A fresh install holds no switches, so the move is a no-op that writes nothing.
+        let fresh = try XCTUnwrap(TestDefaults.suite(named: "EngineTests-\(UUID().uuidString)"))
+        XCTAssertEqual(ToolNameMigration.migrateDisabledTools(defaults: fresh), [:])
+        XCTAssertNil(fresh.data(forKey: ToolNameMigration.disabledToolsKey))
     }
 
-    func testAnAccessTokenThatNamesAToolByItsOldNameStillAllowsIt() {
+    func testTheToolNameMigrationCoversEveryRetiredEngineName() {
+        let renames = ToolNameMigration.renames
+        XCTAssertEqual(renames.count, 125)
+        XCTAssertEqual(renames.filter { $0.key.hasPrefix("remctl_") }.count, 29)
+        XCTAssertEqual(renames.filter { $0.key.hasPrefix("notesctl_") }.count, 55)
+        XCTAssertEqual(renames.filter { $0.key.hasPrefix("mailctl_") }.count, 41)
+        // The values are the names iMCP offered after the rename: for Reminders and Notes the
+        // retired engine tools exactly, for Mail those plus the names native tools kept.
+        XCTAssertEqual(
+            Set(renames.values.filter { $0.hasPrefix("reminders_") }),
+            Set(EngineCatalog.retiredRemindersTools.keys)
+        )
+        XCTAssertEqual(
+            Set(renames.values.filter { $0.hasPrefix("notes_") }),
+            Set(EngineCatalog.retiredNotesTools.keys)
+        )
+        XCTAssertTrue(Set(EngineCatalog.retiredMailTools.keys).isSubset(of: Set(renames.values)))
+    }
+
+    func testToolPermissionsCarryTheirToolsOverFormerNamesWhenMigrated() {
         let tool = Tool(
             name: "reminders_today_numbered",
             description: "",
             inputSchema: .object(properties: [:]),
             annotations: .init(readOnlyHint: true)
         ) { _ in "" }
-        let renames = ["remctl_today": "reminders_today_numbered"]
-        XCTAssertTrue(ToolPermissions.custom(["remctl_today"]).allows(tool, renames: renames))
-        XCTAssertFalse(ToolPermissions.custom(["remctl_upcoming"]).allows(tool, renames: renames))
-        XCTAssertEqual(
-            ToolPermissions.custom(["remctl_today", "notes_search"]).renamingTools(renames),
-            .custom(["reminders_today_numbered", "notes_search"])
-        )
+        let migrated = ToolPermissions.custom(["remctl_today", "notes_search"]).renamingTools()
+        XCTAssertEqual(migrated, .custom(["reminders_today_numbered", "notes_search"]))
+        XCTAssertTrue(migrated.allows(tool))
+        XCTAssertFalse(ToolPermissions.custom(["remctl_upcoming"]).renamingTools().allows(tool))
+        // Reads are direct: an unmigrated former name allows nothing.
+        XCTAssertFalse(ToolPermissions.custom(["remctl_today"]).allows(tool))
     }
 
     func testAToolListSavedUnderOldNamesWaitsForTheHelper() throws {
         let defaults = try XCTUnwrap(TestDefaults.suite(named: "EngineTests-\(UUID().uuidString)"))
-        let stale = EngineTool(
-            name: "remctl_today",
-            description: "",
-            inputSchema: Self.plainSchema,
-            readOnly: true,
-            destructive: false,
-            idempotent: true,
-            openWorld: false
+        func tool(named name: String) -> EngineTool {
+            EngineTool(
+                name: name,
+                description: "",
+                inputSchema: Self.plainSchema,
+                readOnly: true,
+                destructive: false,
+                idempotent: true,
+                openWorld: false
+            )
+        }
+        defaults.set(try JSONEncoder().encode([tool(named: "remctl_today")]), forKey: "engineTools.reminders")
+        let stale = EngineCatalog(bundled: ["reminders"], defaults: defaults)
+        XCTAssertEqual(stale.toolNames(for: "reminders"), [])
+        XCTAssertEqual(ToolNameMigration.currentName(for: "remctl_today"), "reminders_today_numbered")
+        // A list saved under the name offered after the rename loads as it was saved.
+        defaults.set(
+            try JSONEncoder().encode([tool(named: "reminders_today_numbered")]),
+            forKey: "engineTools.reminders"
         )
-        defaults.set(try JSONEncoder().encode([stale]), forKey: "engineTools.reminders")
-        var spec = try Self.reminders()
-        spec.formerNames = ["remctl_today": "reminders_today_numbered"]
-        let renamed = EngineCatalog(bundled: ["reminders"], specs: [spec], defaults: defaults)
-        XCTAssertEqual(renamed.toolNames(for: "reminders"), [])
-        XCTAssertEqual(renamed.currentName(for: "remctl_today"), "reminders_today_numbered")
-        let unchanged = EngineCatalog(bundled: ["reminders"], defaults: defaults)
-        XCTAssertEqual(unchanged.toolNames(for: "reminders"), ["remctl_today"])
+        let current = EngineCatalog(bundled: ["reminders"], defaults: defaults)
+        XCTAssertEqual(current.toolNames(for: "reminders"), ["reminders_today_numbered"])
     }
 
     // MARK: - What the native tools cover and what is retired

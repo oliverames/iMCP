@@ -20,7 +20,7 @@ struct EngineSpec: Codable, Equatable, Sendable {
     /// It keeps an engine tool apart from one of iMCP's own tools that the prefix alone would collide with.
     var names: [String: String]?
     /// For each name that iMCP offered for one of these tools before, the name that it offers now.
-    /// iMCP carries the person's per-tool settings over to the new name (see `EngineToolRenames`).
+    /// iMCP carries the person's per-tool settings over to the new name (see `ToolNameMigration`).
     var formerNames: [String: String]?
     /// The program to run. `${ENGINES}` stands for the engines directory.
     var executable: String

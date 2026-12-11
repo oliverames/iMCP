@@ -128,6 +128,38 @@ final class OAuthPeerMergeTests: XCTestCase {
         XCTAssertFalse(name.unicodeScalars.contains("\u{202E}"))
     }
 
+    func testPeerGrantCustomToolsUnderFormerNamesAreRenamedWhenTheyArrive() throws {
+        let storage = InMemoryOAuthGrantStorage()
+        let macB = makeAuthority(storage: storage, clock: Clock())
+        var grant = peerGrant(resource: resource)
+        grant.permissions = .custom(["remctl_today", "notesctl_search", "mail_draft_create"])
+        try macB.mergePeerSnapshot(
+            OAuthPeerSnapshot(grants: [grant], tombstones: [:]),
+            publicResources: [resource]
+        )
+        let migrated: ToolPermissions = .custom(["reminders_today_numbered", "notes_search", "mail_draft_create"])
+        XCTAssertEqual(macB.peerSnapshot().grants.first?.permissions, migrated)
+        XCTAssertEqual(storage.grants.first?.permissions, migrated)
+    }
+
+    func testStoredGrantCustomToolsUnderFormerNamesAreRenamedAtLoadOnce() throws {
+        let storage = InMemoryOAuthGrantStorage()
+        var grant = makeGrant()
+        grant.permissions = .custom(["remctl_flagged", "reminders_update"])
+        // Set, so the load saves only for the rename, never for idle-expiry stamping.
+        grant.refreshUsedAt = Date(timeIntervalSince1970: 100)
+        storage.grants = [grant]
+
+        let authority = makeAuthority(storage: storage, clock: Clock())
+        let migrated: ToolPermissions = .custom(["reminders_flagged_numbered", "reminders_update"])
+        XCTAssertEqual(authority.allGrants.first?.permissions, migrated)
+        XCTAssertEqual(storage.grants.first?.permissions, migrated)
+        XCTAssertEqual(storage.saveCount, 1)
+        // A restart finds the names already renamed and saves nothing for them.
+        _ = makeAuthority(storage: storage, clock: Clock())
+        XCTAssertEqual(storage.saveCount, 1)
+    }
+
     func testOnlyTheFirstPeerGrantsUpToTheCapAreRead() throws {
         let macB = makeAuthority(clock: Clock())
         let grants = (0 ..< OAuthAuthority.maximumPeerGrants + 25).map { _ in peerGrant(resource: resource) }
@@ -970,6 +1002,39 @@ final class HubControllerTests: XCTestCase {
         await macA.syncNow()
         XCTAssertEqual(hub.node(of: "resultCardsChangesOnly"), "mac-b")
         XCTAssertEqual(hub.node(of: "calendarEnabled"), "mac-a")
+    }
+
+    func testDisabledToolsArrivingUnderFormerNamesAreRenamedOnArrival() async throws {
+        let hub = FakeHub()
+        let (macA, defaultsA) = try makeMac(
+            "mac-a",
+            role: .primary,
+            hub: hub,
+            oauth: OAuthAuthority(storage: InMemoryOAuthGrantStorage())
+        )
+        let (macB, defaultsB) = try makeMac(
+            "mac-b",
+            role: .fallback,
+            hub: hub,
+            oauth: OAuthAuthority(storage: InMemoryOAuthGrantStorage())
+        )
+        // A Mac that hasn't taken the rename move yet still reports the former names.
+        let former: Set<String> = ["remctl_today", "notesctl_search", "reminders_update"]
+        defaultsA.set(try JSONEncoder().encode(former), forKey: ToolNameMigration.disabledToolsKey)
+        var applied: Set<String> = []
+        macB.onSettingsApplied = { applied.formUnion($0) }
+
+        await macA.syncNow()
+        await macB.syncNow()
+        let arrived = try XCTUnwrap(defaultsB.data(forKey: ToolNameMigration.disabledToolsKey))
+        XCTAssertEqual(
+            try JSONDecoder().decode(Set<String>.self, from: arrived),
+            ["reminders_today_numbered", "notes_search", "reminders_update"]
+        )
+        XCTAssertTrue(applied.contains(ToolNameMigration.disabledToolsKey))
+        // Taking the renamed value doesn't send it back as a change of its own.
+        await macB.syncNow()
+        XCTAssertEqual(hub.node(of: ToolNameMigration.disabledToolsKey), "mac-a")
     }
 
     func testGrantsReachTheOtherMacThroughTheHub() async throws {

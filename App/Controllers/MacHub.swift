@@ -1587,6 +1587,12 @@ final class HubController: ObservableObject {
                     let local = CalendarPortability.local(portable, names: names)
                 else { continue }
                 defaults.set(local, forKey: key)
+            } else if key == ToolNameMigration.disabledToolsKey, let tools = object as? Data {
+                // Another Mac's switches can still carry the names engine tools had before
+                // their rename, and they arrive after launch, so rename them here like the
+                // calendar choices above are translated. Settling below reads back the
+                // renamed value, so this Mac doesn't mistake it for a change of its own.
+                defaults.set(ToolNameMigration.renamingDisabledTools(tools), forKey: key)
             } else if let object {
                 defaults.set(object, forKey: key)
             } else {
