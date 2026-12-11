@@ -11,6 +11,8 @@
 
 **Verified**: `iMCP` macOS Debug build (including `iMCP Helper` and `imcp-server`) and `iMCP iOS` generic Debug build succeed; full `imcp-serverTests` suite passes (2,396/2,396, 0 failures); `Tests/release-bootstrap-guard.sh` and `Tests/release-checksum.sh` pass; `swift format lint --strict` clean on all changed Swift files.
 
+**Deployed**: Built signed dev-bootstrap Mac Release build 46 (`EMBED_HOME_HELPER=YES`, `Scripts/verify-install.sh` passed), backed up to `iMCP-before-audit-followup-2026-12-11.app` on each Mac, and installed/relaunched on MacBook Pro first, then `home-server`. Verified clean MacBook Pro Console logs (zero `HelperXPCListener` Security faults, zero `ActivityFlyout` layout warnings, zero `MobileTransport` warnings) and confirmed `imcp-send-test` is absent on `home-server`. Uploaded `iMCP iOS` `2.0.0` (build 46, with dev bootstrap) to TestFlight (`cd73d39f-2d4c-425a-b440-9b1adcadc841`, `VALID`, `usesNonExemptEncryption=false`, `internalBuildState=IN_BETA_TESTING`). Deployed `imcp-hub` (`24d021c`, 60/60 tests passing) to Cloudflare (`19af3b13-342e-4db6-8f42-eae52852f3a8`). Closed `#56`-`#62`, updated `#13`, and pruned 40 older backup copies from `iMCP-backups/` (5.9 GB to 708 MB, keeping the three most recent Mac backups, `iMCP-ios-46.xcarchive`, and non-app archives).
+
 ---
 
 ## 2026-12-11 - Repository-wide QA audit, runtime log fixes, and cleanup
