@@ -2318,7 +2318,7 @@ body {
     } else if (folder) sub = "To " + folder;
     card.append(el("div", "ahead", icon, el("div", null, el("div", "atitle", title), sub ? el("div", "asub", oneLine(sub, 200)) : null)));
     if (typeof obj.output === "string" && obj.output.trim()) card.append(el("div", "output", obj.output.replace(/\s+$/, "")));
-    const skip = ["recipient", "success", "ok", "status", "output", "shortcut", "name", "title", "description", "@context", "@type", "actionStatus", "destinationFolder"];
+    const skip = ["recipient", "success", "ok", "status", "output", "shortcut", "name", "title", "description", "@context", "@type", "actionStatus", "destinationFolder", "failed"];
     if (Object.keys(obj).some((k) => !skip.includes(k) && !HIDDEN.test(k))) renderPanel(card, obj, skip.concat(subject ? ["path", "url", "destination"] : []));
     return card;
   }
