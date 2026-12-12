@@ -1,3 +1,16 @@
+## 2026-12-12 - Notes batch guards in the default folder, one-call guards, and result cards for changes only
+
+**What changed**:
+- **Guarded batch applies in the default folder**: `moveFolderMatches` compares the folder's stored identifier before parsing anything as a UUID, so `DefaultFolder-CloudKit` matches the note's real folder. `notes_batch_move` and `notes_batch_delete` items from a dry run now apply for notes in an account's Notes folder.
+- **One-call guards**: `notes_batch_move` takes `expectedFolders` and `expectedContentHashes`, and `notes_batch_delete` takes `expectedFolders`, keyed by note id. A dry run is optional.
+- **`destinationFolder`** (`identifier`, `scriptIdentifier`, `path`) in `notes_batch_move` dry-run and apply results.
+- **`notes_edit` `paragraphs`** reflect `set_style` and checklist formats, so they agree with `formats`.
+- **Result cards**: the rule is under "Result cards" in `AGENTS.md`. Reads, dry runs, read actions of mixed tools and routine actions get no card; changes get one; a failed change gets a "<Tool title> Failed" card; a batch with failures is titled "Some notes not moved" or "Notes not moved". The "Show cards only for changes" setting is gone.
+
+**Verified**: `imcp-serverTests` 2,406 of 2,406 pass; `swift format lint --strict` clean; the six card states rendered in headless Chrome. Not yet checked live against a scratch note: no Release build was made in this session, and Oliver chose to check with build 49 (see the issue linked from the PR).
+
+---
+
 ## 2026-12-11 - iOS Focus Status (#8), 2.0.0-beta.7 public Sparkle release, and build 48 deploys
 
 **What changed**:
