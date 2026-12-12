@@ -1898,6 +1898,8 @@ final class NotesEditTests: XCTestCase {
         XCTAssertEqual(ran.calls.requests.map(\.action), ["revision", "edit_snapshot"])
         XCTAssertEqual(ran.result?["changed"] as? Bool, true)
         XCTAssertEqual((ran.result?["formats"] as? [[String: Any]])?.first?["styleAfter"] as? String, "title")
+        // The paragraphs are the note as the call leaves it, so they agree with formats.
+        XCTAssertEqual((ran.result?["paragraphs"] as? [[String: Any]])?.first?["style"] as? String, "title")
     }
 
     func testAStyleToTheSameStyleWritesNothingUnlessBoldIsCleared() async {

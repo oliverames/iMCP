@@ -665,7 +665,7 @@ final class SyncedSettingsTests: XCTestCase {
     func testSharedAndPerMacKeys() {
         for key in [
             "calendarEnabled", "disabledTools", "writesEnabled.NotesService", "unattendedAutoApprove",
-            "resultCardsChangesOnly", "connectionNotificationMode", "mutedConnectionNotificationApps",
+            "connectionNotificationMode", "mutedConnectionNotificationApps",
             "calendarSelection", "reminderListSelection", "approveOnIPhone", "iPhoneApprovalsGrantFullAccess",
             "mobileActivityHistoryEnabled",
         ] {
@@ -990,18 +990,18 @@ final class HubControllerTests: XCTestCase {
 
         var applied: Set<String> = []
         macA.onSettingsApplied = { applied.formUnion($0) }
-        defaultsB.set(true, forKey: "resultCardsChangesOnly")
+        defaultsB.set(true, forKey: "mobileActivityHistoryEnabled")
         ServiceWrites.setEnabled(false, serviceID: "NotesService", defaults: defaultsB)
         await macB.syncNow()
         await macA.syncNow()
-        XCTAssertTrue(defaultsA.bool(forKey: "resultCardsChangesOnly"))
+        XCTAssertTrue(defaultsA.bool(forKey: "mobileActivityHistoryEnabled"))
         XCTAssertFalse(ServiceWrites.isEnabled(serviceID: "NotesService", defaultValue: true, defaults: defaultsA))
-        XCTAssertEqual(applied, ["resultCardsChangesOnly", "writesEnabled.NotesService"])
+        XCTAssertEqual(applied, ["mobileActivityHistoryEnabled", "writesEnabled.NotesService"])
         XCTAssertNil(defaultsA.object(forKey: "terminalEnabled"))
 
         // Taking a value doesn't send it back as a change of its own.
         await macA.syncNow()
-        XCTAssertEqual(hub.node(of: "resultCardsChangesOnly"), "mac-b")
+        XCTAssertEqual(hub.node(of: "mobileActivityHistoryEnabled"), "mac-b")
         XCTAssertEqual(hub.node(of: "calendarEnabled"), "mac-a")
     }
 
@@ -1309,11 +1309,11 @@ final class HubControllerTests: XCTestCase {
             OAuthPeerSnapshot(grants: [grant], tombstones: [:]),
             publicResources: [signedResource]
         )
-        defaultsA.set(true, forKey: "resultCardsChangesOnly")
+        defaultsA.set(true, forKey: "mobileActivityHistoryEnabled")
         await macA.syncNow()
         await macB.syncNow()
         XCTAssertTrue(oauthB.peerSnapshot().grants.isEmpty)
-        XCTAssertNil(defaultsB.object(forKey: "resultCardsChangesOnly"))
+        XCTAssertNil(defaultsB.object(forKey: "mobileActivityHistoryEnabled"))
         XCTAssertEqual(macB.trustStore.pins["mac-a"], pinned, "A new key is never pinned on its own")
         XCTAssertEqual(
             macB.peers.first { $0.node == "mac-a" }?.trust,
@@ -1323,7 +1323,7 @@ final class HubControllerTests: XCTestCase {
         let trusted = await macB.trust("mac-a", expectedKey: HubSigning.publicKey(of: replacement))
         XCTAssertTrue(trusted)
         XCTAssertEqual(oauthB.peerSnapshot().grants.map(\.id), [grant.id])
-        XCTAssertTrue(defaultsB.bool(forKey: "resultCardsChangesOnly"))
+        XCTAssertTrue(defaultsB.bool(forKey: "mobileActivityHistoryEnabled"))
     }
 
     func testFirstUsePinningHappensAtMostOncePerName() async throws {

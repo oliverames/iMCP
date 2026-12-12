@@ -461,7 +461,6 @@ enum SyncedSettings {
         "remindersPrivateEnabled",
         "disabledTools",
         Unattended.defaultsKey,
-        AppWidget.changesOnlyKey,
         ConnectionNotificationMode.defaultsKey,
         MutedConnectionApps.defaultsKey,
         RemoteApprovals.defaultsKey,

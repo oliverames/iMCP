@@ -74,6 +74,26 @@ in the sandbox.
 - Bridge replies (`NotesPrivate.perform`, `RemindersPrivate.perform`): the Swift `perform:` wrapper autoreleases the alloc-init NSString into the queue's pool. Borrow it and copy the bytes (`String(cString:)` on its `utf8String`) inside the queue block, before the pool drains; a bridged Swift string can share the NSString buffer, so using it after the drain is a use-after-free, and `takeRetainedValue` double-releases at drain. Caught live 2026-12-10.
 - AppleScript list returns across the subroutine boundary: append dereferenced values (`(field as text)`), never repeat-loop variables. A loop variable marshals as an `obj` object-specifier descriptor, `stringValue` reads nil, and the Swift side sees empty strings (broke every Mail write resolution; caught live 2026-12-10).
 
+## Result cards
+
+A card is for something the person can act on or check. Everything else comes back as data alone.
+
+- **Card**: a change that was made (a note edited, a message sent, a file written), a change that failed,
+  and a choice the person has to make.
+- **No card**: reads, lists and searches; previews and dry runs; status checks; and routine actions that
+  leave nothing to check, such as opening or showing something on the Mac, controlling a device or
+  playback, or starting a sync.
+- **One call, one card at most.** A batch tool reports the whole batch on one summary card, titled by how
+  it went ("Notes Moved", "Some notes not moved", "Notes not moved"). Bulk work goes through the batch
+  tools in one guarded call, not a preview and an apply, and not one call per item.
+- A card's title says what happened. A dry run that reaches the view is "Preview" with no check mark; a
+  failed change is "<Tool title> Failed" with the reason.
+
+`AppWidget.showsCard(for:)` decides which tools ever get a card (a tool that changes something, with a kind
+of its own in `kind(forTool:)`), and `ServerController` drops the card for a call that changed nothing
+(a read action of a tool that also writes, or a dry run). A new tool takes a side in
+`ListedToolsShapeTests.testReadsGetNoCardAndChangesGetOneUnlessRoutine`.
+
 ## What stays on the fork
 
 The fork carries work that is not going upstream:

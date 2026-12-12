@@ -98,7 +98,6 @@ struct GeneralSettingsView: View {
     @AppStorage("isEnabled") private var isEnabled = true
     @AppStorage(ConnectionNotificationMode.defaultsKey)
     private var notificationModeRaw = ConnectionNotificationMode.default.rawValue
-    @AppStorage(AppWidget.changesOnlyKey) private var cardsForChangesOnly = false
     @AppStorage(Unattended.defaultsKey) private var approveAutomatically = false
     @State private var mutedApps = MutedConnectionApps.load()
     var isMenuBarExtraInserted: Bool
@@ -172,25 +171,6 @@ struct GeneralSettingsView: View {
                 }
             } header: {
                 Text("Approvals")
-            }
-
-            Section {
-                Toggle(isOn: $cardsForChangesOnly) {
-                    RowLabel(
-                        title: "Show cards only for changes",
-                        subtitle: cardsForChangesOnly
-                            ? "Edits and sent messages get a card. Lookups come back as text."
-                            : "Every result iMCP+ can draw gets a card."
-                    ) {
-                        SettingsIcon(symbol: "rectangle.on.rectangle", color: .teal)
-                    }
-                }
-                .onChange(of: cardsForChangesOnly) { _, _ in
-                    // Clients pick up which tools show a card from the tool list.
-                    serverController.toolListChanged()
-                }
-            } header: {
-                Text("Result Cards")
             }
 
             Section {
