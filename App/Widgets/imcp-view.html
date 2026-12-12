@@ -1632,7 +1632,7 @@ body {
     if (!r || typeof r !== "object" || typeof r.title === "string" || typeof r.name !== "string") return r;
     const list = r.object && typeof r.object === "object" ? r.object.name : undefined;
     return { ...r, title: r.name, notes: r.notes ?? r.description, dueDate: r.dueDate ?? r.scheduledTime, list: r.list ?? list,
-      completed: r.completed ?? (r.actionStatus === "CompletedActionStatus" || !!r.completionDate) };
+      completed: r.completed ?? (/^CompletedAction/.test(String(r.actionStatus || "")) || !!(r.completedAt || r.completionDate)) };
   }
   function reminderItems(data) {
     if (Array.isArray(data)) return data.map(asReminder);
