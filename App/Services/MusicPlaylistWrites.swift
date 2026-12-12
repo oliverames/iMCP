@@ -83,6 +83,46 @@ enum MusicPlaylistWrites {
         return ids
     }
 
+    /// Checks a list of Apple Music catalog song IDs, as music_catalog_search returns them:
+    /// up to ``maximumTracks`` IDs made of digits, without repeats. Absent or null is no IDs.
+    static func validatedCatalogIDs(from value: Value?) throws -> [String] {
+        guard let value, !value.isNull else { return [] }
+        guard let items = value.arrayValue else {
+            throw MusicPlaylistWriteError.invalid("catalogIDs must be an array of catalog song IDs")
+        }
+        var ids: [String] = []
+        for item in items {
+            guard let id = item.stringValue?.trimmingCharacters(in: .whitespaces),
+                (1 ... 20).contains(id.count), id.allSatisfy({ $0.isASCII && $0.isNumber })
+            else {
+                throw MusicPlaylistWriteError.invalid(
+                    "each catalog ID must be a song's numeric ID, as music_catalog_search returns it for type song"
+                )
+            }
+            if !ids.contains(id) { ids.append(id) }
+        }
+        return ids
+    }
+
+    /// The track IDs and catalog IDs of one add: at least one of either, and no more than ``maximumTracks`` together.
+    static func validatedAddition(
+        trackIDs: Value?,
+        catalogIDs: Value?
+    ) throws -> (tracks: [String], catalog: [String]) {
+        let catalog = try validatedCatalogIDs(from: catalogIDs)
+        let hasTracks = trackIDs.map { !$0.isNull } ?? false
+        guard hasTracks || !catalog.isEmpty else {
+            throw MusicPlaylistWriteError.invalid("give trackIDs, catalogIDs, or both")
+        }
+        let tracks = hasTracks ? try validatedTrackIDs(from: trackIDs) : []
+        guard tracks.count + catalog.count <= maximumTracks else {
+            throw MusicPlaylistWriteError.invalid(
+                "trackIDs and catalogIDs can have at most \(maximumTracks) IDs together"
+            )
+        }
+        return (tracks, catalog)
+    }
+
     /// The AppleScript error numbers that the script uses.
     static let noSuchPlaylistNumber = 1003
     static let notEditableNumber = 1004
@@ -138,6 +178,17 @@ enum MusicPlaylistScripts {
             end tell
         end addtracks
 
+        on findtrack(trackName, trackArtist, trackAlbum)
+            tell application id "com.apple.Music"
+                set matchingTracks to (every track of library playlist 1 whose name is trackName and artist is trackArtist)
+                if (count of matchingTracks) is 0 then return ""
+                repeat with oneTrack in matchingTracks
+                    if (album of oneTrack) is trackAlbum then return ((persistent ID of oneTrack) as text)
+                end repeat
+                return ((persistent ID of item 1 of matchingTracks) as text)
+            end tell
+        end findtrack
+
         on removetracks(playlistID, trackIDs)
             tell application id "com.apple.Music"
                 set matchingPlaylists to (every user playlist whose persistent ID is playlistID)
@@ -167,6 +218,11 @@ enum MusicPlaylistScripts {
 
     static func addTracks(playlistID: String, trackIDs: [String]) -> NSAppleScript.Subroutine {
         .init("addtracks", [.string(playlistID), .strings(trackIDs)])
+    }
+
+    /// Finds a library track by its name and artist, preferring the one on `album`.
+    static func findTrack(name: String, artist: String, album: String) -> NSAppleScript.Subroutine {
+        .init("findtrack", [.string(name), .string(artist), .string(album)])
     }
 
     static func removeTracks(playlistID: String, trackIDs: [String]) -> NSAppleScript.Subroutine {
