@@ -1626,12 +1626,20 @@ body {
     const overdue = timed ? d < new Date() : days < 0;
     return { text: timed ? name + ", " + timeText(d) : name, overdue };
   }
+  // A reminder as the tools that change one return it (a schema.org PlanAction: name, description,
+  // scheduledTime, and its list as object.name), in the fields the rows read.
+  function asReminder(r) {
+    if (!r || typeof r !== "object" || typeof r.title === "string" || typeof r.name !== "string") return r;
+    const list = r.object && typeof r.object === "object" ? r.object.name : undefined;
+    return { ...r, title: r.name, notes: r.notes ?? r.description, dueDate: r.dueDate ?? r.scheduledTime, list: r.list ?? list,
+      completed: r.completed ?? (r.actionStatus === "CompletedActionStatus" || !!r.completionDate) };
+  }
   function reminderItems(data) {
-    if (Array.isArray(data)) return data;
+    if (Array.isArray(data)) return data.map(asReminder);
     if (!data || typeof data !== "object") return [];
-    for (const key of ["items", "reminders", "results", "subtasks"]) if (Array.isArray(data[key])) return data[key];
-    if (data.reminder && typeof data.reminder === "object") return [data.reminder];
-    return typeof data.title === "string" ? [data] : [];
+    for (const key of ["items", "reminders", "results", "subtasks", "itemListElement"]) if (Array.isArray(data[key])) return data[key].map(asReminder);
+    if (data.reminder && typeof data.reminder === "object") return [asReminder(data.reminder)];
+    return typeof data.title === "string" || typeof data.name === "string" ? [asReminder(data)] : [];
   }
   function reminderRow(r) {
     const done = r.completed === true;
@@ -1665,7 +1673,7 @@ body {
     }
     const items = reminderItems(data).filter((r) => r && typeof r === "object").slice(0, 200);
     if (!items.length) { card.append(el("div", "empty", "No reminders")); return card; }
-    const single = !Array.isArray(data) && items.length === 1 && items[0] === data;
+    const single = !Array.isArray(data) && items.length === 1 && (typeof data.title === "string" || typeof data.name === "string");
     const status = data && !Array.isArray(data) ? scalarText(data.status || "") : "";
     const heading = single ? (DONE.test(status) ? humanize(status) : "Reminder") : count(items.length, "Reminder", "Reminders");
     card.append(header(heading, single ? "" : (typeof data.count === "number" && data.count > items.length ? "First " + items.length + " of " + data.count : "")));
@@ -2745,6 +2753,12 @@ body {
     const renderer = Object.hasOwn(RENDERERS, kind) ? RENDERERS[kind] : renderAuto;
     try { node = data != null ? (kind === "failed" ? renderFailed(data) : done ? renderDone(done, data) : set ? renderCollection(set, data) : renderer(data)) : null; } catch (_) { node = null; }
     if (!node && data != null) { try { node = renderAuto(data); } catch (_) { node = null; } }
+    // Cards are for changes, and a change's result is never an empty list. A card that found no rows
+    // in a result that does say something shows what it says instead of "No reminders".
+    const empty = node && node.querySelector(".empty");
+    if (empty && node.textContent.trim() === empty.textContent.trim() && data && typeof data === "object" && !Array.isArray(data) && Object.keys(data).length) {
+      try { node = renderAuto(data) || node; } catch (_) {}
+    }
     root.append(node || el("div", "card", el("div", "empty", "This result can't be shown here.")));
     if (node && node.afterMount) cleanupMount = node.afterMount() || null;
   }
