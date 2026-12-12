@@ -350,13 +350,20 @@ enum MusicCatalogAdd {
                 "pending": .int(songs.count - added - failed),
                 "secondsElapsed": .double(((finishedAt ?? now).timeIntervalSince(startedAt) * 10).rounded() / 10),
                 "timing": .object(timing.mapValues { .double(($0 * 10).rounded() / 10) }),
-                // Songs that are in the playlist need no line each; the rest say where they stand.
-                "catalog": .array(songs.filter { !$0.addedToPlaylist }.map { $0.value(finished: isFinished) }),
+                // Only the songs that need attention get a line: the failed ones, and at the end the ones
+                // Music never showed.
+                "catalog": .array(
+                    songs.filter { $0.error != nil || (isFinished && !$0.addedToPlaylist) }
+                        .map { $0.value(finished: isFinished) }
+                ),
             ]
             if let failure { object["error"] = .string(failure) }
             if !isFinished {
                 object["note"] =
                     "Still working. Call music_playlist_add_tracks again with only jobID to see how far it is."
+            } else if added + failed < songs.count {
+                object["note"] =
+                    "Music hasn't shown the pending songs yet. They are in the library; send their catalogIDs again later to add them to the playlist."
             }
             return .object(object)
         }

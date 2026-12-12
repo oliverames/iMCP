@@ -238,7 +238,12 @@ final class MusicPlaylistWritesTests: XCTestCase {
         XCTAssertEqual(running["addedToPlaylist"], 1)
         XCTAssertEqual(running["failed"], 1)
         XCTAssertEqual(running["pending"], 1)
-        XCTAssertEqual(running["catalog"]?.arrayValue?.count, 2)
+        // While it runs only the failed song is listed; at the end the one Music never showed is too.
+        XCTAssertEqual(running["catalog"]?.arrayValue?.count, 1)
+        await jobs.update(job.id) { $0.isFinished = true }
+        let done = await jobs.job(job.id)
+        XCTAssertEqual(done?.value().objectValue?["status"], "finished")
+        XCTAssertEqual(done?.value().objectValue?["catalog"]?.arrayValue?.count, 2)
         let missing = await jobs.job("nope")
         XCTAssertNil(missing)
     }

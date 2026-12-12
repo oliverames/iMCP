@@ -1,3 +1,13 @@
+## 2026-12-12 - Build 54: catalog songs are added together and in the background
+
+**What changed**: `music_playlist_add_tracks` handled each catalog song in turn: a catalog request, a library lookup, a library add and a wait of up to 30 seconds for Music to show it. It now fetches all the songs' names in one catalog request, looks for them in the library with one script run per 25 songs, adds the missing ones to the library in requests of 25 sent together, and waits for all of them at once, adding each run of songs to the playlist in the order given as Music shows them. More than 8 catalog songs (or `background: true`) start a job that answers at once with a `jobID` and keeps going for up to 10 minutes; a call with only `jobID` returns its status, counts, per-phase `timing`, and the songs that failed or never showed. A client holding an older tool list can pass the job's ID in `id`. Jobs live in memory and are gone when iMCP+ restarts. `music_catalog_search` now says its `limit` maximum is 25, which is what the catalog accepts.
+
+**Verified**: the Music and tool-shape tests pass (18). Before, on build 52: one call with 20 songs not in the library ran about five minutes, past the client's timeout, with a library add about every 30 seconds in the log, and left 14 in the playlist. After, on build 53: one call with 50 songs not in the library answered at once with a job ID; all 50 were in the library after 2.1 s (catalog 0.4 s, lookup 0.9 s, library adds 0.9 s) and in the playlist after 42.8 s, the rest being the wait for Music to show them. Status was read with the job ID in `id` from a session holding the build 48 tool list.
+
+**Deployed**: build 54 on the MacBook Pro only (build 53 plus a shorter status answer); build 52 is at `../iMCP-backups/iMCP-before-build-53-2026-12-12.app`. home-server still runs build 48.
+
+---
+
 ## 2026-12-12 - Builds 51 and 52: tool list notice (#68) and card fixes (#69)
 
 **What changed**:
