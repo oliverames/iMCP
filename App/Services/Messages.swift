@@ -533,7 +533,9 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                 Messages offers no scripting or programmatic way to do them, and iMCP never drives the Messages window. \
                 Success means Messages accepted the message, not that it was delivered. \
                 When iMCP finds the sent message in the Messages database, \
-                the result's object has its @id, createdAt, and conversation (isPartOf). \
+                the result's object has its @id, createdAt, and conversation (isPartOf), \
+                the service it went out on (also instrument.name, with instrument.requested when another was asked for), \
+                and isDelivered and error as they stood about a second after sending. \
                 The @id is the best match found in the Messages database, not a guarantee: \
                 an identical message sent elsewhere at the same moment can make it wrong or missing. \
                 To check delivery, call messages_fetch with that chatId and start set to createdAt, \
@@ -591,14 +593,22 @@ final class MessageService: NSObject, Service, NSOpenSavePanelDelegate {
                     try await self.deliver(request, approvedChat: approvedChat)
                 },
                 locate: { request, baseline in
-                    await Self.awaitSentMessage(
-                        for: request,
-                        service: target.service,
-                        after: baseline,
-                        timeout: Self.sentMessageLookupTimeout,
+                    guard
+                        let found = await Self.awaitSentMessage(
+                            for: request,
+                            service: target.service,
+                            after: baseline,
+                            timeout: Self.sentMessageLookupTimeout,
+                            interval: .milliseconds(250),
+                            read: { try self.outgoingMessages(after: baseline) }
+                        )
+                    else { return nil }
+                    return await Self.settledDelivery(
+                        of: found,
+                        timeout: Self.deliveryReceiptWait,
                         interval: .milliseconds(250)
                     ) {
-                        try self.outgoingMessages(after: baseline)
+                        (try? self.outgoingMessages(after: baseline))?.first { $0.rowID == found.rowID }
                     }
                 }
             )
@@ -1891,6 +1901,11 @@ extension MessageService {
                 if let chatID = sentMessage.chatID {
                     object["isPartOf"] = ["@type": "Conversation", "@id": .string(chatID)]
                 }
+                // The message's own row, as messages_fetch reports it: the service it went out on
+                // and how far it got, at the moment this result was made.
+                if let service = sentMessage.service { object["service"] = .string(service) }
+                object["isDelivered"] = .bool(sentMessage.isDelivered)
+                if sentMessage.error != 0 { object["error"] = .int(sentMessage.error) }
             }
             var result: [String: Value] = [
                 "@context": "https://schema.org",
@@ -1918,6 +1933,15 @@ extension MessageService {
                     recipient["name"] = .string(name)
                 }
                 result["recipient"] = .object(recipient)
+            }
+            // The service is the one the message went out on when that is known, whatever was asked for.
+            if let actual = sentMessage?.service {
+                var instrument = result["instrument"]?.objectValue ?? [:]
+                if let asked = instrument["name"]?.stringValue, asked.caseInsensitiveCompare(actual) != .orderedSame {
+                    instrument["requested"] = .string(asked)
+                }
+                instrument["name"] = .string(actual)
+                result["instrument"] = .object(instrument)
             }
             return result
         }
@@ -2126,6 +2150,15 @@ extension MessageService {
         let text: String
         let date: Date
         let isFromMe: Bool
+        /// Whether Messages has a delivery receipt for it. A text message (SMS) never gets one.
+        var isDelivered = false
+        /// Messages' error code for it, or 0 when it has none.
+        var error = 0
+
+        /// Whether nothing more is expected soon: it failed, it was delivered, or its service sends no receipt.
+        var isSettled: Bool {
+            error != 0 || isDelivered || service?.caseInsensitiveCompare("iMessage") != .orderedSame
+        }
     }
 
     /// How a send's message was found among chat.db rows.
@@ -2231,13 +2264,15 @@ extension MessageService {
             let guid: String
             let service: String?
             let chatID: String
+            let isDelivered: Bool
+            let error: Int
         }
         var rows: [Row] = []
         let raw = try RawDatabase(access)
         defer { raw.close() }
         try raw.query(
             """
-            SELECT m.ROWID, m.guid, m.service, c.guid
+            SELECT m.ROWID, m.guid, m.service, c.guid, m.is_delivered, m.error
             FROM message m
             JOIN chat_message_join j ON j.message_id = m.ROWID
             JOIN chat c ON c.ROWID = j.chat_id
@@ -2253,7 +2288,9 @@ extension MessageService {
                     rowID: sqlite3_column_int64(stmt, 0),
                     guid: guid,
                     service: RawDatabase.text(stmt, 2),
-                    chatID: chatID
+                    chatID: chatID,
+                    isDelivered: sqlite3_column_int64(stmt, 4) != 0,
+                    error: Int(sqlite3_column_int64(stmt, 5))
                 )
             )
         }
@@ -2276,9 +2313,33 @@ extension MessageService {
                 service: row.service,
                 text: message.text,
                 date: message.date,
-                isFromMe: true
+                isFromMe: true,
+                isDelivered: row.isDelivered,
+                error: row.error
             )
         }
+    }
+
+    /// How long a send waits for an iMessage's delivery receipt, so its result can say Delivered.
+    static let deliveryReceiptWait: Duration = .milliseconds(1500)
+
+    /// The sent message as it stands once its delivery is known or `timeout` has passed.
+    /// `read` gives the message's current row, or `nil` when it can't be read.
+    static func settledDelivery(
+        of message: OutgoingMessage,
+        timeout: Duration,
+        interval: Duration,
+        read: () -> OutgoingMessage?
+    ) async -> OutgoingMessage {
+        var latest = message
+        let clock = ContinuousClock()
+        let deadline = clock.now + timeout
+        while !latest.isSettled, clock.now < deadline, !Task.isCancelled {
+            do { try await Task.sleep(for: min(interval, deadline - clock.now)) } catch { break }
+            guard let current = read() else { break }
+            latest = current
+        }
+        return latest
     }
 
     /// Who and what the confirmation shows, and the service the message goes out on.
