@@ -293,6 +293,104 @@ final class NotesOrganizeTests: XCTestCase {
         XCTAssertEqual(runner.recorded.last?.parameters.last, .string(folderScriptID))
     }
 
+    /// An account's default folder has a name for an identifier, not a UUID. The apply used to
+    /// refuse every note in it, because that name was never compared with the folder the note is in.
+    func testAGuardedBatchApplyMovesANoteOutOfTheDefaultFolder() async throws {
+        let mapper = FakeNotesIDMapper(uuidByScriptID: [
+            noteID: noteUUID, folderScriptID: "DefaultFolder-CloudKit", movedScriptID: movedUUID,
+            "x-coredata://ABC/ICFolder/p5": folderUUID,
+        ])
+        let runner = FakeRunner(folder: "Notes")
+        let all = tools(runner: runner, mapper: mapper)
+        let preview = try await all["notes_batch_move"]!([
+            "ids": [.string(noteUUID)], "folder": "Tattoos", "dryRun": true,
+        ])
+        let item = try XCTUnwrap(preview.objectValue?["items"]?.arrayValue?.first?.objectValue)
+        XCTAssertEqual(item["ifFolderIdentifier"], .string("DefaultFolder-CloudKit"))
+        XCTAssertEqual(
+            preview.objectValue?["destinationFolder"],
+            .object([
+                "identifier": .string(folderUUID),
+                "scriptIdentifier": "x-coredata://ABC/ICFolder/p5",
+                "path": "📒 Personal/Tattoos",
+            ])
+        )
+        XCTAssertFalse(runner.recorded.contains { $0.name == "moveNote" })
+
+        let guarded: Value = .object([
+            "identifier": item["identifier"]!, "ifRevision": item["ifRevision"]!,
+            "ifFolderIdentifier": item["ifFolderIdentifier"]!,
+        ])
+        let moved = try await all["notes_batch_move"]!(["items": [guarded], "folder": "Tattoos"])
+        XCTAssertEqual(moved.objectValue?["succeeded"]?.intValue, 1, "\(moved)")
+        XCTAssertEqual(moved.objectValue?["destinationFolder"]?.objectValue?["path"], "📒 Personal/Tattoos")
+        XCTAssertTrue(runner.recorded.contains { $0.name == "moveNote" })
+
+        let deletePreview = try await all["notes_batch_delete"]!(["ids": [.string(noteUUID)], "dryRun": true])
+        let deleteItem = try XCTUnwrap(deletePreview.objectValue?["items"]?.arrayValue?.first?.objectValue)
+        let deleted = try await all["notes_batch_delete"]!([
+            "items": [
+                .object([
+                    "identifier": deleteItem["identifier"]!, "ifRevision": deleteItem["ifRevision"]!,
+                    "ifFolderIdentifier": deleteItem["ifFolderIdentifier"]!,
+                ])
+            ]
+        ])
+        XCTAssertEqual(deleted.objectValue?["succeeded"]?.intValue, 1, "\(deleted)")
+    }
+
+    func testABatchMoveIsGuardedInOneCallByFolderOrContentHash() async throws {
+        let mapper = FakeNotesIDMapper(uuidByScriptID: [
+            noteID: noteUUID, folderScriptID: "DefaultFolder-CloudKit", movedScriptID: movedUUID,
+        ])
+        let hash = NotesContentHash.hash(of: "Plan\nline")
+        for guards: [String: Value] in [
+            ["expectedFolders": [noteUUID: "DefaultFolder-CloudKit"]],
+            ["expectedFolders": [noteUUID: .string(folderScriptID)]],
+            ["expectedContentHashes": [noteUUID: .string(hash)]],
+        ] {
+            let runner = FakeRunner(folder: "Notes")
+            let moved = try await tools(runner: runner, mapper: mapper)["notes_batch_move"]!(
+                guards.merging(["ids": [.string(noteUUID)], "folder": "Tattoos"]) { $1 }
+            )
+            XCTAssertEqual(moved.objectValue?["succeeded"]?.intValue, 1, "\(guards) \(moved)")
+        }
+        for (guards, reason): ([String: Value], String) in [
+            (["expectedFolders": [noteUUID: .string(folderUUID)]], "is not in folder"),
+            (["expectedContentHashes": [noteUUID: "0000"]], "changed"),
+        ] {
+            let runner = FakeRunner(folder: "Notes")
+            let refused = try await tools(runner: runner, mapper: mapper)["notes_batch_move"]!(
+                guards.merging(["ids": [.string(noteUUID)], "folder": "Tattoos"]) { $1 }
+            )
+            XCTAssertEqual(refused.objectValue?["failed"]?.intValue, 1, "\(guards)")
+            let error = refused.objectValue?["results"]?.arrayValue?.first?.objectValue?["error"]?.stringValue ?? ""
+            XCTAssertTrue(error.contains(reason), error)
+            XCTAssertFalse(runner.recorded.contains { $0.name == "moveNote" })
+        }
+        // A guard for a note that isn't in ids would leave the listed note unguarded.
+        do {
+            _ = try await tools(mapper: mapper)["notes_batch_move"]!([
+                "ids": [.string(noteUUID)], "folder": "Tattoos",
+                "expectedFolders": [movedUUID: "DefaultFolder-CloudKit"],
+            ])
+            XCTFail("expected a refusal")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("not in ids"), error.localizedDescription)
+        }
+    }
+
+    func testABatchDeleteRefusesANoteThatLeftItsExpectedFolder() async throws {
+        let runner = FakeRunner()
+        let refused = try await tools(runner: runner)["notes_batch_delete"]!([
+            "ids": [.string(noteUUID)],
+            "expectedContentHashes": [noteUUID: .string(NotesContentHash.hash(of: "Plan\nline"))],
+            "expectedFolders": [noteUUID: "DefaultFolder-CloudKit"],
+        ])
+        XCTAssertEqual(refused.objectValue?["failed"]?.intValue, 1)
+        XCTAssertFalse(runner.recorded.contains { $0.name == "deleteNote" })
+    }
+
     func testAnAttachmentWithNoNameKeepsItsPlaceInTheList() throws {
         // Scripting reports a missing name as missing value, which has no text.
         let list = NSAppleEventDescriptor.list()

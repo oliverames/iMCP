@@ -277,6 +277,7 @@ body {
 .reminders .rcount { margin-left: auto; font-size: 14px; color: var(--text2); align-self: center; }
 .ok { width: 30px; height: 30px; border-radius: 50%; background: #34c759; display: flex; align-items: center; justify-content: center; flex: none; }
 .bad { background: #ff3b30; }
+.warn { background: #ff9500; }
 .output { margin: 0 12px 12px; padding: 10px 12px; border-radius: 10px; background: light-dark(#1e1e1e, #111); color: #e5e5e5;
   font-family: var(--mono); font-size: 11.5px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 420px; overflow: auto; }
 .plain { margin: 0 12px 12px; padding: 10px 12px; border-radius: 10px; background: var(--cell); white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -572,6 +573,8 @@ body {
   let toolArgs = {};
   // A note that only the view gets, drawn from Notes' own HTML: a new note, or one the model read as plain text.
   let viewNote = null;
+  // The title of the tool behind a card that says a change failed.
+  let viewTitle = "";
   function calendarColor(name) {
     const known = calendarColors[name];
     if (typeof known === "string" && /^#[0-9a-f]{6}$/i.test(known)) return known;
@@ -2296,14 +2299,39 @@ body {
     const obj = data && typeof data === "object" && !Array.isArray(data) ? data : {};
     const recipient = obj.recipient && typeof obj.recipient === "object" ? obj.recipient : null;
     const subject = scalarText(obj.shortcut || obj.name || obj.title || obj.path || obj.url || obj.destination || (recipient && (recipient.name || phoneText(recipient.telephone))) || "");
-    const sub = subject || (typeof obj.description === "string" && !/^Opened the compose URL/.test(obj.description) ? oneLine(obj.description, 200) : "");
-    card.append(el("div", "ahead", el("div", "ok", okIcon()), el("div", null, el("div", "atitle", title), sub ? el("div", "asub", oneLine(sub, 200)) : null)));
+    let sub = subject || (typeof obj.description === "string" && !/^Opened the compose URL/.test(obj.description) ? oneLine(obj.description, 200) : "");
+    const folder = obj.destinationFolder && typeof obj.destinationFolder === "object" ? scalarText(obj.destinationFolder.path) : "";
+    // A dry run changed nothing, so it is a preview with no check mark, whatever the tool's change is called.
+    if (obj.dryRun === true || obj.dry_run === true) {
+      card.append(el("div", "ahead", el("div", null, el("div", "atitle", "Preview"), el("div", "asub", "Nothing was changed" + (folder ? " · To " + folder : "")))));
+      renderPanel(card, obj, ["dryRun", "dry_run", "destinationFolder"]);
+      return card;
+    }
+    // A batch says how it went: "Notes Moved" is only the title when every note moved.
+    let icon = el("div", "ok", okIcon());
+    const failed = Array.isArray(obj.results) ? Number(obj.failed) || 0 : 0, succeeded = Number(obj.succeeded) || 0;
+    if (failed > 0) {
+      const words = title.split(" "), last = words.pop().toLowerCase(), what = words.join(" ");
+      title = succeeded > 0 ? "Some " + what.toLowerCase() + " not " + last : what + " not " + last;
+      icon = el("div", "ok " + (succeeded > 0 ? "warn" : "bad"), "!");
+      sub = failed + " of " + (failed + succeeded) + " failed";
+    } else if (folder) sub = "To " + folder;
+    card.append(el("div", "ahead", icon, el("div", null, el("div", "atitle", title), sub ? el("div", "asub", oneLine(sub, 200)) : null)));
     if (typeof obj.output === "string" && obj.output.trim()) card.append(el("div", "output", obj.output.replace(/\s+$/, "")));
-    const skip = ["recipient", "success", "ok", "status", "output", "shortcut", "name", "title", "description", "@context", "@type", "actionStatus"];
+    const skip = ["recipient", "success", "ok", "status", "output", "shortcut", "name", "title", "description", "@context", "@type", "actionStatus", "destinationFolder", "failed"];
     if (Object.keys(obj).some((k) => !skip.includes(k) && !HIDDEN.test(k))) renderPanel(card, obj, skip.concat(subject ? ["path", "url", "destination"] : []));
     return card;
   }
 
+
+  // The kind is "failed": a change that didn't happen, under the tool's title, with the reason it gave.
+  function renderFailed(raw) {
+    const text = typeof raw === "string" ? raw.replace(/^Error:\s*/, "") : scalarText(raw && (raw.error || raw.message)) || "";
+    const card = el("article", "card mac auto");
+    card.append(el("div", "ahead", el("div", "ok bad", "!"),
+      el("div", null, el("div", "atitle", viewTitle ? viewTitle + " Failed" : "Couldn't Complete"), text ? el("div", "asub", oneLine(text, 600)) : null)));
+    return card;
+  }
 
   /* ════════ Transcripts, Messages attachments, Notes overview ════════ */
   function renderTranscript(data) {
@@ -2712,7 +2740,7 @@ body {
     let node = null;
     const done = /^done:/.test(kind) ? kind.slice(5) : null, set = /^collection:/.test(kind) ? kind.slice(11) : null;
     const renderer = Object.hasOwn(RENDERERS, kind) ? RENDERERS[kind] : renderAuto;
-    try { node = data != null ? (done ? renderDone(done, data) : set ? renderCollection(set, data) : renderer(data)) : null; } catch (_) { node = null; }
+    try { node = data != null ? (kind === "failed" ? renderFailed(data) : done ? renderDone(done, data) : set ? renderCollection(set, data) : renderer(data)) : null; } catch (_) { node = null; }
     if (!node && data != null) { try { node = renderAuto(data); } catch (_) { node = null; } }
     root.append(node || el("div", "card", el("div", "empty", "This result can't be shown here.")));
     if (node && node.afterMount) cleanupMount = node.afterMount() || null;
@@ -2763,6 +2791,7 @@ body {
         const viewData = meta["imcp/viewData"] && typeof meta["imcp/viewData"] === "object" ? meta["imcp/viewData"] : {};
         calendarColors = viewData.calendarColors && typeof viewData.calendarColors === "object" ? viewData.calendarColors : {};
         viewNote = viewData.note && typeof viewData.note === "object" ? viewData.note : null;
+        viewTitle = typeof viewData.title === "string" ? viewData.title : "";
         shown = { kind: meta[VIEW_KEY], data: dataFrom(result) };
         show(shown.kind, shown.data);
         reportSize();

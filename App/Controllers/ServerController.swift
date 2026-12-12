@@ -2749,6 +2749,16 @@ actor ServerNetworkManager {
                     let effectiveTool = await MobileService.shared.routedTool(tool) ?? tool
 
                     let viewData = ToolViewDataBox()
+                    // A card is for a change. A read action of a tool that also writes, a preview and a dry run get none.
+                    let arguments = params.arguments ?? [:]
+                    let changed =
+                        workspaceCallIsWrite(tool, arguments: arguments)
+                        && !(tool.name.hasPrefix("reminders_")
+                            && !RemindersPrivate.isWrite(
+                                tool: tool.name,
+                                arguments: (try? NotesPrivateArguments.plain(arguments)) ?? [:]
+                            ))
+                        && !AppWidget.asksForDryRun(arguments)
                     do {
                         let value = try await ToolCallContext.$viewData.withValue(viewData) {
                             try await ToolCallContext.withCall(
@@ -2816,7 +2826,7 @@ actor ServerNetworkManager {
                             return CallTool.Result(
                                 content: [.text(text: text, annotations: nil, _meta: nil)],
                                 isError: false,
-                                _meta: AppWidget.resultMeta(for: tool, viewData: viewData.data)
+                                _meta: AppWidget.resultMeta(for: tool, viewData: viewData.data, changed: changed)
                             )
                         }
                     } catch {
@@ -2836,7 +2846,8 @@ actor ServerNetworkManager {
                             content: [
                                 .text(text: "Error: \(ToolErrorText.message(for: error))", annotations: nil, _meta: nil)
                             ],
-                            isError: true
+                            isError: true,
+                            _meta: AppWidget.failureMeta(for: tool, changed: changed)
                         )
                     }
                 }

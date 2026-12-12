@@ -63,7 +63,7 @@ So iMCP+ carries them. It follows iMCP closely, keeps every iMCP feature, and of
 | **Reaching your Mac** | AI apps on this Mac | Also from anywhere: sign in with Tailscale and Funnel gives your Mac a public address for cloud apps like Claude on the web, or use your own Cloudflare domain |
 | **iPhone and iPad** | In progress | An app that shares Health, Alarms and Device data, and when you turn them on there, Contacts, Location, Calendar, Reminders and Home as a serving source alongside your Macs; it shows every tool call and answers approvals from your phone |
 | **Approvals** | Allow tools that make changes, per service, and trust by code signature | Also single-use six-digit pairing codes for clients that can't be verified by their signature, and an Approve automatically switch for unattended use |
-| **Result cards** | Offered in [mattt/iMCP#419](https://github.com/mattt/iMCP/pull/419) | Results drawn like the Apple apps they came from, in clients that support MCP Apps |
+| **Result cards** | Offered in [mattt/iMCP#419](https://github.com/mattt/iMCP/pull/419) | Changes drawn like the Apple apps they were made in, in clients that support MCP Apps. A card appears for a change or a failed change; reads, previews and dry runs come back as data alone |
 | **Updates** | From imcp.app | From this repository's GitHub Releases |
 
 ## Quick start
@@ -1382,6 +1382,13 @@ A note with a password is refused either way.
 or, for a batch, `expectedContentHashes` keyed by note id,
 and the script compares the text again in the run that deletes.
 A note locked with a password has no hash, so it is deleted without one.
+`notes_batch_move` and `notes_batch_delete` are guarded in one call:
+`expectedFolders`, keyed by note id, names the folder each note must still be in
+(its `folderIdentifier` from `notes_get`, such as `DefaultFolder-CloudKit` for an account's Notes folder),
+and `notes_batch_move` also takes `expectedContentHashes`.
+A note that no longer matches is refused and the rest go ahead.
+A dry run is optional, for showing the plan first; its `items` can be passed back to apply it.
+A batch move names the folder it went to in `destinationFolder`, with its identifier and path.
 `notes_append` takes the hash too, but doesn't require it.
 Notes marks a note's attachments for deletion, and removes them when it quits, if another program moves
 the note out of Recently Deleted with scripting. So `notes_move` and `notes_batch_move` take a note in
