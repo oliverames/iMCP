@@ -248,7 +248,7 @@ final class MusicService: Service {
                     "id": .string(description: "The playlist's ID, from music_playlists_list"),
                     "trackIDs": .array(
                         description:
-                            "The persistent IDs of tracks in the library, from music_playlist_tracks",
+                            "The persistent IDs of tracks in the library, from music_playlist_tracks. A catalog song ID given here is treated as one of catalogIDs",
                         items: .string(),
                         minItems: 1,
                         maxItems: MusicPlaylistWrites.maximumTracks

@@ -162,12 +162,19 @@ final class MusicPlaylistWritesTests: XCTestCase {
     func testAnAdditionNeedsTrackOrCatalogIDsAndCapsThemTogether() throws {
         let track = "0123456789ABCDEF"
         XCTAssertThrowsError(try MusicPlaylistWrites.validatedAddition(trackIDs: nil, catalogIDs: nil))
-        XCTAssertThrowsError(try MusicPlaylistWrites.validatedAddition(trackIDs: [], catalogIDs: ["1"]))
+        XCTAssertThrowsError(try MusicPlaylistWrites.validatedAddition(trackIDs: [], catalogIDs: nil))
         let catalogOnly = try MusicPlaylistWrites.validatedAddition(trackIDs: nil, catalogIDs: ["1440857781"])
         XCTAssertEqual(catalogOnly.tracks, [])
         XCTAssertEqual(catalogOnly.catalog, ["1440857781"])
         let both = try MusicPlaylistWrites.validatedAddition(trackIDs: [.string(track)], catalogIDs: ["1"])
         XCTAssertEqual(both.tracks, [track])
+        // A catalog ID in trackIDs is still a catalog song.
+        let mixed = try MusicPlaylistWrites.validatedAddition(
+            trackIDs: [.string(track), "1451077338"],
+            catalogIDs: nil
+        )
+        XCTAssertEqual(mixed.tracks, [track])
+        XCTAssertEqual(mixed.catalog, ["1451077338"])
         let many: Value = .array((1 ... MusicPlaylistWrites.maximumTracks).map { .string(String($0)) })
         XCTAssertThrowsError(try MusicPlaylistWrites.validatedAddition(trackIDs: [.string(track)], catalogIDs: many))
     }

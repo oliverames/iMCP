@@ -109,12 +109,23 @@ enum MusicPlaylistWrites {
         trackIDs: Value?,
         catalogIDs: Value?
     ) throws -> (tracks: [String], catalog: [String]) {
-        let catalog = try validatedCatalogIDs(from: catalogIDs)
-        let hasTracks = trackIDs.map { !$0.isNull } ?? false
+        var catalog = try validatedCatalogIDs(from: catalogIDs)
+        // A catalog ID is all digits and shorter than a persistent ID's 16 hexadecimal digits, so one
+        // given in trackIDs is still a catalog song: a client with an older tool list has no other place for it.
+        var libraryItems: [Value] = []
+        for item in trackIDs?.arrayValue ?? [] {
+            if let id = item.stringValue, id.count < 16, !id.isEmpty, id.allSatisfy({ $0.isASCII && $0.isNumber }) {
+                if !catalog.contains(id) { catalog.append(id) }
+            } else {
+                libraryItems.append(item)
+            }
+        }
+        let hasTracks = trackIDs.map { !$0.isNull && ($0.arrayValue == nil || !libraryItems.isEmpty) } ?? false
         guard hasTracks || !catalog.isEmpty else {
             throw MusicPlaylistWriteError.invalid("give trackIDs, catalogIDs, or both")
         }
-        let tracks = hasTracks ? try validatedTrackIDs(from: trackIDs) : []
+        let tracks =
+            hasTracks ? try validatedTrackIDs(from: trackIDs?.arrayValue == nil ? trackIDs : .array(libraryItems)) : []
         guard tracks.count + catalog.count <= maximumTracks else {
             throw MusicPlaylistWriteError.invalid(
                 "trackIDs and catalogIDs can have at most \(maximumTracks) IDs together"
