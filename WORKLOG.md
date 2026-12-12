@@ -1,3 +1,15 @@
+## 2026-12-12 - Build 49 on the MacBook Pro, live checks, and writing 3.3.11
+
+**Deployed**: Signed dev-bootstrap Mac Release build 49 from `ffde698a` (helper embedded, `Scripts/verify-install.sh` passed), installed on the MacBook Pro only; the build 48 app is at `../iMCP-backups/iMCP-before-build-49-2026-12-12.app`. Shell `xcodebuild` is blocked by a hook, so the build was made with the Xcode MCP's BuildProject from a scratch worktree whose `iMCP` scheme ran Release with `EMBED_HOME_HELPER = YES`; neither edit was committed. home-server still runs build 48: SSH needed a 1Password key approval.
+
+**Verified live (build 49, scratch notes in the default Notes folder)**: `notes_batch_move` dry run carries `destinationFolder` and its apply with the returned items moved the note; `notes_batch_delete` dry run and apply with items; `notes_edit` `set_style` body to title and title to body reports the new style in `paragraphs[0]`; `music_playlist_add_tracks` with a catalog song already in the library returns `addedToLibrary: false` and adds it.
+
+**Not verified**: one-call `expectedFolders` / `expectedContentHashes`, `catalogIDs` as an array, and the cards. They need a client with the build 49 tool list; a session that connected before the install sends arguments it doesn't know as strings. Tracked in #64 and #13.
+
+**Released**: personal-plugins `writing` 3.3.11 (`71c1e57d`).
+
+---
+
 ## 2026-12-12 - Apple Music catalog songs in music_playlist_add_tracks (#63)
 
 **What changed**: `music_playlist_add_tracks` takes `catalogIDs` (song IDs from `music_catalog_search`), and a catalog ID given in `trackIDs` is treated the same. Each song is added to the library through the Apple Music API (`POST /v1/me/library?ids[songs]=`), because `MusicLibrary.add(_:)` is unavailable on macOS, then found in Music by name, artist and album and added to the playlist. The result's `catalog` list reports each song.
