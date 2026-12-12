@@ -366,6 +366,14 @@ enum AppWidget: String, CaseIterable, Sendable {
         return result
     }
 
+    /// A digest of a tool list as clients get it: names, descriptions, schemas and card links.
+    static func digest(of tools: [MCP.Tool]) -> String? {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        guard let data = try? encoder.encode(tools) else { return nil }
+        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
     /// The widget's `resources/list` entry.
     var resource: Resource {
         Resource(
