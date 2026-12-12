@@ -1870,6 +1870,17 @@ enum NotesEdit {
         return (out, changed)
     }
 
+    /// The paragraphs as the formats leave them, so the result's `paragraphs` agree with its `formats`:
+    /// a paragraph's style and checklist state are what the call sets, not what the note had before.
+    static func formatted(_ paragraphs: [Paragraph], by resolved: [ResolvedFormat]) -> [Paragraph] {
+        var paragraphs = paragraphs
+        for item in resolved where paragraphs.indices.contains(item.paragraph) {
+            if let style = item.format.style { paragraphs[item.paragraph].style = style }
+            if let checked = item.format.checked { paragraphs[item.paragraph].checked = checked }
+        }
+        return paragraphs
+    }
+
     private static func formatArguments(_ resolved: [ResolvedFormat]) -> [[String: Any]] {
         resolved.map { item in
             var out: [String: Any] = ["paragraph": item.paragraph, "start": item.start, "length": item.length]
@@ -1987,7 +1998,7 @@ enum NotesEdit {
         var shown = preview(
             id: scriptID,
             before: before,
-            after: after,
+            after: formatted(after, by: resolved),
             plan: plan,
             baseContentHash: baseHash,
             dryRun: parsed.dryRun

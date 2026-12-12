@@ -107,18 +107,17 @@ enum NoteCard {
         ) { arguments in
             let result = try await tool(arguments)
             let changed = changes(tool, arguments: arguments)
-            // With cards for changes only, a read action comes back as text.
-            if !changed, UserDefaults.standard.bool(forKey: AppWidget.changesOnlyKey) {
+            // A read action or a dry run comes back as text, with no card.
+            if !changed || AppWidget.asksForDryRun(arguments) {
                 ToolCallContext.viewData?.set(AppWidget.hideCardKey, .bool(true))
                 return result
             }
             // Best effort: the call already did its work.
             if ToolCallContext.viewData != nil, AppWidget.showsCard(for: tool),
-                arguments["dryRun"]?.boolValue != true,
                 let id = arguments["id"]?.stringValue,
                 let page = await read(id, databaseTools.contains(tool.name))
             {
-                show(page, status: changed ? "Note updated" : nil)
+                show(page, status: "Note updated")
             }
             return result
         }

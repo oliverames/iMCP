@@ -1465,13 +1465,18 @@ enum NotesOrganizeTools {
             Tool(
                 name: "notes_batch_delete",
                 description:
-                    "Move up to \(NotesOrganizeInput.maximumBatch) notes to Recently Deleted. Each note needs the contentHash of its current text in expectedContentHashes, except a note locked with a password, which has none. Each note has its own result, so one that fails or changed since it was read doesn't stop the others. With dryRun, nothing is deleted: the result carries items, each with ifRevision and ifFolderIdentifier, and passing those items back deletes each note only if it still matches. This is the guarded two-step the Notes engine's notes_preview_batch and notes_apply_batch take for trash. \(changesNotice)\(dryRunOnlyNotice)",
+                    "Move up to \(NotesOrganizeInput.maximumBatch) notes to Recently Deleted, from which they can be restored for about 30 days. One call is guarded on its own: each note needs the contentHash of its current text in expectedContentHashes (a note locked with a password has none), and expectedFolders can also name the folder each note must still be in. Each note has its own result, so one that fails or changed since it was read doesn't stop the others. A dry run is optional, for when a person should see the plan first: with dryRun nothing is deleted, the result carries items, each with ifRevision and ifFolderIdentifier, and passing those items back deletes each note only if it still matches. \(changesNotice)\(dryRunOnlyNotice)",
                 inputSchema: .object(
                     properties: [
                         "ids": .array(description: "The notes' UUIDs or x-coredata:// ids", items: .string()),
                         "expectedContentHashes": .object(
                             description:
                                 "The contentHash that notes_get returned for each note, keyed by the note's id as given in ids. Required for every note that isn't locked with a password",
+                            additionalProperties: .schema(.string())
+                        ),
+                        "expectedFolders": .object(
+                            description:
+                                "The folder each note must still be in, keyed by the note's id as given in ids: the folder's identifier or scriptIdentifier, as notes_get reports it in folderIdentifier. A note that has left that folder is refused",
                             additionalProperties: .schema(.string())
                         ),
                         "items": .array(
@@ -1523,11 +1528,17 @@ enum NotesOrganizeTools {
                     guardItems.map { $0.map(\.identifier) } ?? (try strings("ids", in: arguments) ?? [])
                 )
                 let hashes = try noteHashes("expectedContentHashes", in: arguments)
+                let folders = try noteFolders("expectedFolders", in: arguments)
+                if guardItems != nil, !hashes.isEmpty || !folders.isEmpty {
+                    throw NotesWriteError.invalid(
+                        "items carry their own guards; pass expectedContentHashes and expectedFolders with ids"
+                    )
+                }
+                try requireGuardsNameListedNotes("expectedFolders", keys: folders.keys, references: references)
                 let resolved = await mapper.resolve(references, kind: .note)
                 if dryRun {
-                    let hasHashes = arguments["expectedContentHashes"].map { !$0.isNull } ?? false
-                    if hasHashes {
-                        throw NotesWriteError.invalid("dryRun takes no expectedContentHashes")
+                    if !hashes.isEmpty || !folders.isEmpty {
+                        throw NotesWriteError.invalid("dryRun takes no expectedContentHashes or expectedFolders")
                     }
                     var items: [Value] = []
                     for (reference, outcome) in zip(references, resolved) {
@@ -1584,6 +1595,18 @@ enum NotesOrganizeTools {
                             }
                             expected = try trashTokenHash(item.ifRevision)
                         } else {
+                            if let folder = folders[reference.text] {
+                                let current = try await fetchNote(note.scriptID, runner: runner)
+                                guard
+                                    await moveFolderMatches(
+                                        folder,
+                                        currentFolderID: current.folderID,
+                                        mapper: mapper
+                                    )
+                                else {
+                                    throw NotesWriteError.invalid("the note is not in folder \(folder) anymore")
+                                }
+                            }
                             expected = hashes[reference.text]
                         }
                         let (_, snapshot) = try await deleteReviewedNote(
@@ -1607,7 +1630,7 @@ enum NotesOrganizeTools {
             Tool(
                 name: "notes_batch_move",
                 description:
-                    "Move up to \(NotesOrganizeInput.maximumBatch) notes into a folder that exists. Each note has its own result. A note in Recently Deleted that has attachments is taken out through Notes' own recover code (see notes_recover; it needs Private Notes features, takes about 30 seconds per note, and the folder must be in the note's own account), because Notes loses the attachments of a note that scripting moves out. With dryRun, nothing moves: the result carries items, each with ifRevision and ifFolderIdentifier, and passing those items back moves each note only if it still matches. This is the guarded two-step the Notes engine's notes_preview_batch and notes_apply_batch take for move. \(changesNotice)\(dryRunOnlyNotice)",
+                    "Move up to \(NotesOrganizeInput.maximumBatch) notes into a folder that exists. A move can be undone by moving the note back, so one call is enough: pass ids, and to guard it in the same call add expectedFolders (the folder each note must still be in) or expectedContentHashes (the contentHash of each note's current text), keyed by note id. A note that no longer matches is refused and the others still move. Each note has its own result, and the result names the folder they went to in destinationFolder. A dry run is optional, for when a person should see the plan first: with dryRun nothing moves, the result carries destinationFolder and items, each with ifRevision and ifFolderIdentifier, and passing those items back moves each note only if it still matches. A note in Recently Deleted that has attachments is taken out through Notes' own recover code (see notes_recover; it needs Private Notes features, takes about 30 seconds per note, and the folder must be in the note's own account), because Notes loses the attachments of a note that scripting moves out. \(changesNotice)\(dryRunOnlyNotice)",
                 inputSchema: .object(
                     properties: [
                         "ids": .array(description: "The notes' UUIDs or x-coredata:// ids", items: .string()),
@@ -1616,6 +1639,16 @@ enum NotesOrganizeTools {
                                 "The destination folder, written as Parent/Child, or its UUID or x-coredata:// id from notes_folders"
                         ),
                         "account": accountValue,
+                        "expectedFolders": .object(
+                            description:
+                                "The folder each note must still be in, keyed by the note's id as given in ids: the folder's identifier or scriptIdentifier, as notes_get reports it in folderIdentifier. A note that has left that folder is refused",
+                            additionalProperties: .schema(.string())
+                        ),
+                        "expectedContentHashes": .object(
+                            description:
+                                "The contentHash that notes_get returned for each note, keyed by the note's id as given in ids. A note whose text has changed since is refused",
+                            additionalProperties: .schema(.string())
+                        ),
                         "items": .array(
                             description:
                                 "The items a dryRun returned, unchanged: identifier, ifRevision, and ifFolderIdentifier for each note. Pass items or ids, not both",
@@ -1671,6 +1704,22 @@ enum NotesOrganizeTools {
                     mapper: mapper,
                     runner: runner
                 )
+                let hashes = try noteHashes("expectedContentHashes", in: arguments)
+                let folders = try noteFolders("expectedFolders", in: arguments)
+                if guardItems != nil || dryRun, !hashes.isEmpty || !folders.isEmpty {
+                    throw NotesWriteError.invalid(
+                        "expectedContentHashes and expectedFolders guard a move by ids; a dry run and its items carry their own guards"
+                    )
+                }
+                try requireGuardsNameListedNotes("expectedFolders", keys: folders.keys, references: references)
+                try requireGuardsNameListedNotes(
+                    "expectedContentHashes",
+                    keys: hashes.keys,
+                    references: references
+                )
+                let destinationField: [String: Value] =
+                    await destinationFolder(destination, account: account, runner: runner, mapper: mapper)
+                    .map { ["destinationFolder": $0] } ?? [:]
                 let resolved = await mapper.resolve(references, kind: .note)
                 if dryRun {
                     var items: [Value] = []
@@ -1702,7 +1751,9 @@ enum NotesOrganizeTools {
                             )
                         }
                     }
-                    return Value.object(["dryRun": .bool(true), "items": .array(items)])
+                    return Value.object(
+                        ["dryRun": .bool(true), "items": .array(items)].merging(destinationField) { $1 }
+                    )
                 }
                 var results: [Value] = []
                 for index in references.indices {
@@ -1710,6 +1761,23 @@ enum NotesOrganizeTools {
                     let outcome = resolved[index]
                     do {
                         let note = try outcome.get()
+                        let folder = folders[reference.text]
+                        let hash = hashes[reference.text]
+                        if guardItems == nil, folder != nil || hash != nil {
+                            let current = try await fetchNote(note.scriptID, runner: runner)
+                            if let folder {
+                                guard
+                                    await moveFolderMatches(
+                                        folder,
+                                        currentFolderID: current.folderID,
+                                        mapper: mapper
+                                    )
+                                else {
+                                    throw NotesWriteError.invalid("the note is not in folder \(folder) anymore")
+                                }
+                            }
+                            if let hash, hash != current.contentHash { throw NotesWriteError.stale }
+                        }
                         if let guardItems {
                             let item = guardItems[index]
                             let current = try await fetchNote(note.scriptID, runner: runner)
@@ -1763,7 +1831,7 @@ enum NotesOrganizeTools {
                         )
                     }
                 }
-                return batch(results)
+                return batch(results, adding: destinationField)
             },
 
             Tool(
@@ -2485,11 +2553,13 @@ enum NotesOrganizeTools {
         ]
     }
 
-    private static func batch(_ results: [Value]) -> Value {
+    private static func batch(_ results: [Value], adding extra: [String: Value] = [:]) -> Value {
         let failed = results.filter { $0.objectValue?["ok"]?.boolValue == false }.count
-        return [
+        var object: [String: Value] = [
             "succeeded": .int(results.count - failed), "failed": .int(failed), "results": .array(results),
-        ] as Value
+        ]
+        object.merge(extra) { current, _ in current }
+        return .object(object)
     }
 
     private static func writeResult(
@@ -2507,24 +2577,79 @@ enum NotesOrganizeTools {
     }
 
     /// Whether the folder identifier the caller named is the folder the note is in now.
-    /// The identifier may be the folder's UUID or its scripting id.
-    private static func moveFolderMatches(
+    /// The identifier may be the folder's scripting id or the identifier the database stores for it.
+    /// That stored identifier is a UUID for most folders, but an account's default folder and its
+    /// Recently Deleted have a name instead (`DefaultFolder-CloudKit`), so it is compared as text
+    /// before anything is parsed as a UUID.
+    static func moveFolderMatches(
         _ folderIdentifier: String,
         currentFolderID: String,
         mapper: any NotesIDMapping
     ) async -> Bool {
         let text = folderIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
         if text == currentFolderID { return true }
-        guard let target = try? NotesOrganizeInput.moveTarget(text),
-            case .folder(let reference) = target
-        else { return false }
-        if let resolvedFolder = try? await mapper.resolve(reference, kind: .folder),
-            resolvedFolder.scriptID == currentFolderID
-        {
+        let stored = await mapper.uuids(forResultIDs: [currentFolderID])
+        if let identifier = stored[currentFolderID], identifier.caseInsensitiveCompare(text) == .orderedSame {
             return true
         }
-        let uuids = await mapper.uuids(forResultIDs: [currentFolderID])
-        return uuids[currentFolderID].map { $0.caseInsensitiveCompare(text) == .orderedSame } ?? false
+        guard let target = try? NotesOrganizeInput.moveTarget(text),
+            case .folder(let reference) = target,
+            let resolvedFolder = try? await mapper.resolve(reference, kind: .folder)
+        else { return false }
+        return resolvedFolder.scriptID == currentFolderID
+    }
+
+    /// The folder each note must still be in, keyed by the note's id as given in ids.
+    private static func noteFolders(_ name: String, in arguments: [String: Value]) throws -> [String: String] {
+        guard let value = arguments[name], !value.isNull else { return [:] }
+        let wrong = NotesWriteError.invalid("\(name) must be an object of folder identifiers keyed by note id")
+        guard let object = value.objectValue else { throw wrong }
+        var folders: [String: String] = [:]
+        for (id, folder) in object {
+            guard let folder = folder.stringValue, !folder.isEmpty else { throw wrong }
+            folders[try NotesOrganizeInput.validatedNoteReference(id).text] = folder
+        }
+        return folders
+    }
+
+    /// Refuses when a guard names a note that isn't in ids, so a misspelled key can't leave a note unguarded.
+    private static func requireGuardsNameListedNotes(
+        _ name: String,
+        keys: some Sequence<String>,
+        references: [NotesReference]
+    ) throws {
+        let listed = Set(references.map(\.text))
+        if let stray = keys.first(where: { !listed.contains($0) }) {
+            throw NotesWriteError.invalid("\(name) names \(stray), which is not in ids")
+        }
+    }
+
+    /// The folder a batch move goes to, for the result: its identifiers and its path from the top of the account.
+    /// Nil when the folder list can't be read; the move itself doesn't depend on it.
+    private static func destinationFolder(
+        _ destination: (path: NotesFolderPath, folderID: String?),
+        account: String?,
+        runner: any NotesScriptRunning,
+        mapper: any NotesIDMapping
+    ) async -> Value? {
+        guard
+            let fields = try? await runner.run(
+                NotesOrganizeScripts.source,
+                calling: NotesOrganizeScripts.listFolders(account: account)
+            ),
+            let folders = try? NotesScriptFolder.list(from: fields)
+        else { return nil }
+        let entries = folders.map { NotesFolderResolver.Entry(id: $0.id, name: $0.name, parentID: $0.parentID) }
+        let found: NotesFolderResolver.Entry?
+        if let folderID = destination.folderID {
+            found = entries.first { $0.id == folderID }
+        } else {
+            found = try? NotesFolderResolver.resolve(destination.path.components, in: entries)
+        }
+        guard let found else { return nil }
+        var object = NotesIdentifiers.fields(found.id, uuids: await mapper.uuids(forResultIDs: [found.id]))
+        object["path"] = .string(NotesFolderResolver.components(of: found, in: entries).joined(separator: "/"))
+        return .object(object)
     }
 
     /// One reviewed batch item, as a dry run returns it and an apply takes it back.

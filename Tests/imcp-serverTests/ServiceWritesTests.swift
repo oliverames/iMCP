@@ -404,17 +404,11 @@ final class ResultCardsTests: XCTestCase {
     }
 
     private func hasWidget(_ tool: Tool) throws -> Bool {
-        let fields = try AppWidget.listing(of: tool, defaults: defaults)._meta?.fields ?? [:]
+        let fields = try AppWidget.listing(of: tool)._meta?.fields ?? [:]
         return fields["ui"] != nil || fields["ui/resourceUri"] != nil || fields["openai/outputTemplate"] != nil
     }
 
-    func testEveryResultGetsACardByDefault() throws {
-        XCTAssertTrue(try hasWidget(tool("messages_fetch", readOnly: true)))
-        XCTAssertTrue(try hasWidget(tool("messages_send", readOnly: false)))
-    }
-
-    func testOnlyChangesGetACardWhenTurnedOn() throws {
-        defaults.set(true, forKey: AppWidget.changesOnlyKey)
+    func testOnlyChangesTheCardDrawsGetACard() throws {
         XCTAssertFalse(try hasWidget(tool("messages_fetch", readOnly: true)))
         // A tool's own widget, as Notes and Calendar reads carry, goes too.
         XCTAssertFalse(try hasWidget(tool("notes_get", readOnly: true, meta: AppWidget.view.toolMeta(kind: "note"))))
@@ -424,34 +418,48 @@ final class ResultCardsTests: XCTestCase {
         XCTAssertTrue(try hasWidget(tool("unmarked", readOnly: nil, meta: AppWidget.view.toolMeta(kind: "note"))))
         // A change that the card could only list as fields comes back as text.
         XCTAssertFalse(try hasWidget(tool("example_change", readOnly: false)))
+        XCTAssertFalse(try hasWidget(tool("unmarked", readOnly: nil)))
         // A change named in kind(forTool:) gets a card that says what it did.
         XCTAssertTrue(try hasWidget(tool("files_write", readOnly: false)))
-        XCTAssertFalse(try hasWidget(tool("unmarked", readOnly: nil)))
+        // Opening or showing something on the Mac leaves nothing to check.
+        for routine in ["safari_open_url", "notes_show", "reminders_show", "utilities_beep", "notes_sync_nudge"] {
+            XCTAssertFalse(try hasWidget(tool(routine, readOnly: false)), routine)
+        }
     }
 
-    func testAReviewedPreviewKeepsItsCardWhenOnlyChangesGetOne() throws {
-        defaults.set(true, forKey: AppWidget.changesOnlyKey)
-        let widget: [String: Value] = ["ui": ["resourceUri": "ui://notes/widget.html"]]
-        XCTAssertTrue(try hasWidget(tool("notes_preview_edit", readOnly: true, meta: widget)))
-        XCTAssertFalse(try hasWidget(tool("notes_search", readOnly: true, meta: widget)))
-    }
+    func testACallThatChangesNothingGetsNoCard() {
+        let move = tool("notes_batch_move", readOnly: false)
+        XCTAssertEqual(AppWidget.resultMeta(for: move)?.fields[AppWidget.viewKey], .string("done:Notes Moved"))
+        // A dry run, or a read action of a tool that also writes.
+        let unchanged = AppWidget.resultMeta(for: move, changed: false)
+        XCTAssertEqual(unchanged?.fields[AppWidget.viewKey], .string(AppWidget.hiddenKind))
+        XCTAssertTrue(AppWidget.asksForDryRun(["dryRun": true]))
+        XCTAssertTrue(AppWidget.asksForDryRun(["dry_run": true]))
+        XCTAssertFalse(AppWidget.asksForDryRun(["dryRun": false, "ids": ["a"]]))
 
-    func testAReadActionOfAToolThatChangesThingsGetsNoCardWhenOnlyChangesGetOne() {
-        defaults.set(true, forKey: AppWidget.changesOnlyKey)
         let checklist = tool("notes_checklist", readOnly: false)
-        let hidden = AppWidget.resultMeta(for: checklist, viewData: [AppWidget.hideCardKey: true], defaults: defaults)
+        let hidden = AppWidget.resultMeta(for: checklist, viewData: [AppWidget.hideCardKey: true])
         XCTAssertEqual(hidden?.fields[AppWidget.viewKey], .string(AppWidget.hiddenKind))
-        let shown = AppWidget.resultMeta(for: checklist, viewData: ["note": ["title": "T"]], defaults: defaults)
+        let shown = AppWidget.resultMeta(for: checklist, viewData: ["note": ["title": "T"]])
         XCTAssertEqual(shown?.fields[AppWidget.viewKey], .string("note"))
         XCTAssertNil(shown?.fields[AppWidget.viewDataKey]?.objectValue?[AppWidget.hideCardKey])
     }
 
-    func testAResultWithoutACardTellsTheViewToDrawNothing() throws {
-        defaults.set(true, forKey: AppWidget.changesOnlyKey)
-        let meta = AppWidget.resultMeta(for: tool("example_change", readOnly: false), defaults: defaults)
-        XCTAssertEqual(meta?.fields[AppWidget.viewKey], .string(AppWidget.hiddenKind))
-        let shown = AppWidget.resultMeta(for: tool("notes_create", readOnly: false), defaults: defaults)
-        XCTAssertEqual(shown?.fields[AppWidget.viewKey], .string("note"))
+    func testAFailedChangeGetsACardThatSaysSoAndAFailedReadGetsNone() {
+        let move = Tool(
+            name: "notes_batch_move",
+            description: "move",
+            inputSchema: .object(properties: [:], additionalProperties: false),
+            annotations: .init(title: "Move Notes", readOnlyHint: false)
+        ) { _ in "ok" }
+        let failed = AppWidget.failureMeta(for: move)
+        XCTAssertEqual(failed?.fields[AppWidget.viewKey], .string(AppWidget.failedKind))
+        XCTAssertEqual(failed?.fields[AppWidget.viewDataKey]?.objectValue?["title"], .string("Move Notes"))
+        XCTAssertEqual(
+            AppWidget.failureMeta(for: move, changed: false)?.fields[AppWidget.viewKey],
+            .string(AppWidget.hiddenKind)
+        )
+        XCTAssertNil(AppWidget.failureMeta(for: tool("notes_get", readOnly: true)))
     }
 
     func testNativeMailAndNotesSpellingsGetTheirCards() {
@@ -487,8 +495,8 @@ final class ResultCardsTests: XCTestCase {
             "notes_delete_template": "done:Template Deleted",
             "notes_create_smart_folder": "done:Smart Folder Created",
             "notes_delete_smart_folder": "done:Smart Folder Deleted",
-            "notes_sync_nudge": "done:Sync Started",
-            "notes_sync_push": "done:Notes Relaunched",
+            "notes_sync_nudge": "auto",
+            "notes_sync_push": "auto",
             "notes_native_tags": "note",
             "notes_tags": "collection:Tags",
             "photos_albums_list": "auto",
@@ -724,6 +732,26 @@ final class ListedToolsShapeTests: XCTestCase {
     ) async throws -> [MCP.Tool] {
         let offered = await offered(writesDefaults: writesDefaults, isToolAllowed: isToolAllowed)
         return try offered.map { try AppWidget.listing(of: $0) }
+    }
+
+    /// Changes that leave nothing for the person to check: they open or show something on the Mac,
+    /// control a device, or start a sync. Everything else that changes something gets a card.
+    private static let routineChanges: Set<String> = [
+        "accessories_identify", "characteristics_write", "scenes_execute", "mail_compose", "mail_messages_open",
+        "music_control", "notes_show", "notes_show_account", "notes_show_attachment", "notes_show_folder",
+        "notes_sync_nudge", "notes_sync_push", "safari_cloud_tabs_open", "safari_open_url",
+    ]
+
+    /// The "Result cards" rule in AGENTS.md, over every tool this target builds: a read gets no card, and a
+    /// change gets one unless it is a routine action. A new tool fails here until it takes a side.
+    func testReadsGetNoCardAndChangesGetOneUnlessRoutine() async {
+        for tool in await offered(writesDefaults: writesOn, isToolAllowed: nil) {
+            if tool.annotations.readOnlyHint == true {
+                XCTAssertFalse(AppWidget.showsCard(for: tool), tool.name)
+            } else {
+                XCTAssertEqual(AppWidget.showsCard(for: tool), !Self.routineChanges.contains(tool.name), tool.name)
+            }
+        }
     }
 
     private static let localWritesOnNames: [String] = [

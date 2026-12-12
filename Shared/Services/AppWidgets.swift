@@ -146,7 +146,7 @@ enum AppWidget: String, CaseIterable, Sendable {
         case "notes_folders": return "notes-folders"
         case "files_list", "files_search": return "files"
         case "accessories_list": return "home-accessories"
-        case "mail_rule_set_enabled", "mail_template_save", "mail_template_delete", "mail_messages_open",
+        case "mail_rule_set_enabled", "mail_template_save", "mail_template_delete",
             "mail_messages_archive", "mail_messages_move", "mail_messages_flag", "mail_messages_mark_read":
             return "mail-change"
         case "weather_minute": return "weather-minute"
@@ -166,16 +166,12 @@ enum AppWidget: String, CaseIterable, Sendable {
         case "files_roots": return "files-roots"
         case "messages_tapback_types": return "messages-tapbacks"
         case "events_delete": return "done:Event Deleted"
-        case "music_control": return "done:Music Updated"
         case "music_playlist_create": return "done:Playlist Created"
         case "music_playlist_add_tracks": return "done:Added to Playlist"
         case "music_playlist_remove_tracks": return "done:Removed from Playlist"
-        case "safari_open_url": return "done:Opened in Safari"
         case "safari_close_tab": return "done:Tab Closed"
         case "safari_reading_list_add": return "done:Added to Reading List"
-        case "safari_cloud_tabs_open": return "done:Tabs Opened"
         case "shortcuts_run": return "done:Shortcut Ran"
-        case "shortcuts_view": return "done:Opened in Shortcuts"
         case "files_write": return "done:File Saved"
         case "files_append": return "done:Added to File"
         case "files_move": return "done:Moved"
@@ -183,8 +179,6 @@ enum AppWidget: String, CaseIterable, Sendable {
         case "files_mkdir": return "done:Folder Created"
         case "files_trash": return "done:Moved to Trash"
         case "voice_memo_rename": return "done:Recording Renamed"
-        case "mail_compose": return "done:New Message Opened in Mail"
-        case "utilities_beep": return "done:Sound Played"
         case "voice_memo_transcript_fetch", "voicemail_transcript_fetch", "notes_stored_transcript",
             "notes_transcribe_audio":
             return "transcript"
@@ -231,7 +225,6 @@ enum AppWidget: String, CaseIterable, Sendable {
         case "files_stat": return "file-info"
         case "reminders_add_link": return "done:Link Added"
         case "reminders_delete": return "done:Reminder Deleted"
-        case "reminders_show": return "done:Opened in Reminders"
         case "reminders_lists_create": return "done:List Created"
         case "reminders_lists_delete": return "done:List Deleted"
         case "reminders_lists_rename": return "done:List Renamed"
@@ -244,8 +237,6 @@ enum AppWidget: String, CaseIterable, Sendable {
         case "notes_create_folder": return "done:Folder Created"
         case "notes_rename_folder": return "done:Folder Renamed"
         case "notes_delete_folder": return "done:Folder Deleted"
-        case "notes_show", "notes_show_account", "notes_show_folder", "notes_show_attachment":
-            return "done:Opened in Notes"
         case "notes_export": return "done:Note Exported"
         case "notes_export_to_downloads": return "done:Notes Exported"
         case "notes_deep_link": return "collection:Note Link"
@@ -264,46 +255,66 @@ enum AppWidget: String, CaseIterable, Sendable {
         case "notes_delete_template": return "done:Template Deleted"
         case "notes_create_smart_folder": return "done:Smart Folder Created"
         case "notes_delete_smart_folder": return "done:Smart Folder Deleted"
-        case "notes_sync_nudge": return "done:Sync Started"
-        case "notes_sync_push": return "done:Notes Relaunched"
-        case "terminal_discover", "terminal_add_tool": return "auto"
+        case "accessories_assign_room": return "done:Accessory Moved"
+        case "accessories_remove": return "done:Accessory Removed"
+        case "accessories_rename": return "done:Accessory Renamed"
+        case "services_rename": return "done:Service Renamed"
+        case "rooms_create": return "done:Room Created"
+        case "rooms_remove": return "done:Room Removed"
+        case "rooms_rename": return "done:Room Renamed"
+        case "zones_create": return "done:Zone Created"
+        case "zones_remove": return "done:Zone Removed"
+        case "zones_update": return "done:Zone Updated"
+        case "scenes_create": return "done:Scene Created"
+        case "scenes_remove": return "done:Scene Removed"
+        case "scenes_update": return "done:Scene Updated"
+        case "automations_create": return "done:Automation Created"
+        case "automations_remove": return "done:Automation Removed"
+        case "automations_update": return "done:Automation Updated"
+        case "alarms_create": return "done:Alarm Created"
+        case "alarms_cancel": return "done:Alarm Canceled"
+        case "timers_create": return "done:Timer Started"
+        case "shortcuts_create": return "done:Shortcut Created"
+        case "terminal_add_tool": return "done:Tool Added"
+        case "terminal_discover": return "auto"
         case _ where name.hasPrefix("terminal_"): return "terminal"
         default: return "auto"
         }
     }
 
-    /// The setting that shows result cards only for changes the card draws, such as a new note
-    /// or a sent message. Reads, which the model often makes for itself while researching, come back
-    /// as text alone, and so do changes the card could only list as fields, such as a file written.
-    /// Off unless the person turns it on.
-    static let changesOnlyKey = "resultCardsChangesOnly"
-
-    /// The kind of view for a result that gets no card. The view draws nothing for it,
-    /// for a client that still has a tool list from before the setting changed.
+    /// The kind of view for a result that gets no card. The view draws nothing for it:
+    /// a tool that gets cards for its changes still makes calls that get none, such as a dry run.
     static let hiddenKind = "none"
 
-    /// A view-data flag a tool sets when this call gets no card, though the tool's others may:
-    /// a read action of a tool that also makes changes, while cards are shown for changes only.
+    /// The kind of view for a change that failed. The card names the tool and says it was not done.
+    static let failedKind = "failed"
+
+    /// A view-data flag a tool sets when this call gets no card, though the tool's others may.
     static let hideCardKey = "hideCard"
 
     /// The `_meta` keys that point a client at the widget.
     private static let widgetKeys: Set<String> = ["ui", "ui/resourceUri", "openai/outputTemplate"]
 
-    /// Whether clients get a card for `tool`'s results. With cards for changes only, a tool gets one when it
-    /// changes something (a tool that doesn't say it only reads counts as a change) and its card draws the change
-    /// itself: a kind of its own, or a widget of its own. The general field list (`auto`) isn't one.
-    static func showsCard(for tool: Tool, defaults: UserDefaults = .standard) -> Bool {
-        guard defaults.bool(forKey: changesOnlyKey) else { return true }
-        // A reviewed preview, such as notes_preview_edit, only reads, but its card carries the button that applies it.
-        guard tool.annotations.readOnlyHint != true || tool.name.contains("_preview_") else { return false }
+    /// Whether clients ever get a card for `tool`'s results. The rule is under "Result cards" in `AGENTS.md`:
+    /// a card is for something the person can act on or check, so a tool gets one when it changes
+    /// something (a tool that doesn't say it only reads counts as a change) and the card draws the
+    /// change itself: a kind of its own, or a widget of its own. A tool that only reads gets none,
+    /// and neither does one whose result the card could only list as fields (`auto`).
+    static func showsCard(for tool: Tool) -> Bool {
+        guard tool.annotations.readOnlyHint != true else { return false }
         if tool.meta?["ui"] != nil, tool.meta?[viewKey] == nil { return true }
         let kind = tool.meta?[viewKey]?.stringValue ?? kind(forTool: tool.name)
         return kind != nil && kind != "auto"
     }
 
+    /// Whether the arguments ask for a dry run, under either spelling. A dry run changes nothing, so it gets no card.
+    static func asksForDryRun(_ arguments: [String: Value]) -> Bool {
+        ["dryRun", "dry_run"].contains { arguments[$0]?.boolValue == true }
+    }
+
     /// The tool's `tools/list` entry: with the view's `_meta` when its results get a card, without any widget otherwise.
-    static func listing(of tool: Tool, defaults: UserDefaults = .standard) throws -> MCP.Tool {
-        guard showsCard(for: tool, defaults: defaults) else {
+    static func listing(of tool: Tool) throws -> MCP.Tool {
+        guard showsCard(for: tool) else {
             return try tool.listing(extraMeta: [:], removing: widgetKeys)
         }
         return try tool.listing(extraMeta: defaultToolMeta(for: tool))
@@ -316,13 +327,15 @@ enum AppWidget: String, CaseIterable, Sendable {
     }
 
     /// The `_meta` of a result of `tool`: what kind of result it is, and any data the tool left for the view.
+    /// `changed` is false for a call that changed nothing (a read action of a tool that also writes, a preview,
+    /// a dry run); that call gets no card.
     static func resultMeta(
         for tool: Tool,
         viewData: [String: Value] = [:],
-        defaults: UserDefaults = .standard
+        changed: Bool = true
     ) -> Metadata? {
         let resolvedKind = tool.meta?[viewKey] ?? kind(forTool: tool.name).map(Value.string)
-        guard showsCard(for: tool, defaults: defaults), viewData[hideCardKey] != .bool(true) else {
+        guard showsCard(for: tool), changed, viewData[hideCardKey] != .bool(true) else {
             return tool.meta?["ui"] != nil || resolvedKind != nil
                 ? Metadata(additionalFields: [viewKey: .string(hiddenKind)]) : nil
         }
@@ -330,6 +343,17 @@ enum AppWidget: String, CaseIterable, Sendable {
         var fields: [String: Value] = [viewKey: resolvedKind]
         if !viewData.isEmpty { fields[viewDataKey] = .object(viewData.filter { $0.key != hideCardKey }) }
         return Metadata(additionalFields: fields)
+    }
+
+    /// The `_meta` of a failed call of `tool`. A change that failed gets a card that says so, under the
+    /// tool's title; a failed read or dry run gets none, as its success would.
+    static func failureMeta(for tool: Tool, changed: Bool = true) -> Metadata? {
+        guard showsCard(for: tool) else { return nil }
+        guard changed else { return Metadata(additionalFields: [viewKey: .string(hiddenKind)]) }
+        return Metadata(additionalFields: [
+            viewKey: .string(failedKind),
+            viewDataKey: ["title": .string(tool.annotations.title ?? tool.name)],
+        ])
     }
 
     /// `result` with the view's `_meta` added, for a tool whose result comes whole from an engine.
