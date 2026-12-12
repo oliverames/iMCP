@@ -242,19 +242,26 @@ final class MusicService: Service {
         Tool(
             name: "music_playlist_add_tracks",
             description:
-                "Add tracks from the user's library to a playlist that they filled themselves, by track ID. Get track IDs from music_playlist_tracks of the library playlist or of another playlist. IDs that aren't in the library are reported in notFound and skipped. A track that is already in the playlist is added again. Smart playlists, folders, and playlists that Music manages can't be changed. With iCloud Music Library on, Music may undo a change a few seconds later, so read the playlist again to confirm. Allowed only while \"Allow tools that make changes\" is on in iMCP+'s Music settings.",
+                "Add tracks to a playlist that the user filled themselves. trackIDs are tracks already in the library, from music_playlist_tracks of the library playlist or of another playlist; IDs that aren't in the library are reported in notFound and skipped. catalogIDs are Apple Music catalog songs, from music_catalog_search results of type song, which need not be in the library: each is added to the library first (this needs an Apple Music subscription with Sync Library on), then to the playlist once Music shows it, which can take up to \(Self.catalogWaitSeconds) seconds per song. The result's catalog list says what happened to each; one that Music hasn't shown yet is marked pending and can be added by calling again. A track that is already in the playlist is added again. Smart playlists, folders, and playlists that Music manages can't be changed. With iCloud Music Library on, Music may undo a change a few seconds later, so read the playlist again to confirm. Allowed only while \"Allow tools that make changes\" is on in iMCP+'s Music settings.",
             inputSchema: .object(
                 properties: [
                     "id": .string(description: "The playlist's ID, from music_playlists_list"),
                     "trackIDs": .array(
                         description:
-                            "The tracks' persistent IDs, from music_playlist_tracks",
+                            "The persistent IDs of tracks in the library, from music_playlist_tracks. A catalog song ID given here is treated as one of catalogIDs",
+                        items: .string(),
+                        minItems: 1,
+                        maxItems: MusicPlaylistWrites.maximumTracks
+                    ),
+                    "catalogIDs": .array(
+                        description:
+                            "The IDs of Apple Music catalog songs, from music_catalog_search results of type song. Give trackIDs, catalogIDs, or both",
                         items: .string(),
                         minItems: 1,
                         maxItems: MusicPlaylistWrites.maximumTracks
                     ),
                 ],
-                required: ["id", "trackIDs"],
+                required: ["id"],
                 additionalProperties: false
             ),
             annotations: .init(
@@ -265,12 +272,35 @@ final class MusicService: Service {
             )
         ) { arguments in
             let id = try Self.playlistID(from: arguments["id"])
-            let trackIDs = try MusicPlaylistWrites.validatedTrackIDs(from: arguments["trackIDs"])
+            let wanted = try MusicPlaylistWrites.validatedAddition(
+                trackIDs: arguments["trackIDs"],
+                catalogIDs: arguments["catalogIDs"]
+            )
+            var trackIDs = wanted.tracks
+            var catalog: [Value] = []
+            if !wanted.catalog.isEmpty {
+                try await self.authorizeCatalogAccess()
+                for catalogID in wanted.catalog {
+                    let outcome = await self.libraryTrack(forCatalogSong: catalogID)
+                    if let trackID = outcome["trackID"]?.stringValue, !trackIDs.contains(trackID) {
+                        trackIDs.append(trackID)
+                    }
+                    catalog.append(.object(outcome))
+                }
+            }
+            guard !trackIDs.isEmpty else {
+                return Value.object([
+                    "id": .string(id), "added": .array([]), "notFound": .array([]), "catalog": .array(catalog),
+                ])
+            }
             let result = try await self.executeAppleScript(
                 MusicPlaylistScripts.source,
                 calling: MusicPlaylistScripts.addTracks(playlistID: id, trackIDs: trackIDs)
             )
-            return try MusicPlaylistResults.changed(from: result, playlistID: id, changedKey: "added")
+            let changed = try MusicPlaylistResults.changed(from: result, playlistID: id, changedKey: "added")
+            guard !catalog.isEmpty, var object = changed.objectValue else { return changed }
+            object["catalog"] = .array(catalog)
+            return Value.object(object)
         }
 
         Tool(
@@ -513,6 +543,62 @@ extension MusicService {
                 ]
             )
         }
+    }
+
+    /// The longest wait for Music to show a song that was just added to the library.
+    static let catalogWaitSeconds = 30
+
+    /// Gets a catalog song into the library and finds it in Music, for one catalog ID.
+    ///
+    /// `MusicLibrary.add(_:)` is unavailable on macOS, so the song is added through the Apple Music
+    /// API's library endpoint. Music's scripting interface doesn't expose catalog IDs, so the library
+    /// track is found by the song's name, artist, and album. The answer always carries `catalogID`;
+    /// `trackID` when the track is in Music, `addedToLibrary` saying whether this call added it,
+    /// and `pending` or `error` when it couldn't be added to the playlist.
+    private func libraryTrack(forCatalogSong catalogID: String) async -> [String: Value] {
+        var outcome: [String: Value] = ["catalogID": .string(catalogID)]
+        do {
+            let request = MusicCatalogResourceRequest<Song>(matching: \.id, equalTo: MusicItemID(catalogID))
+            guard let song = try await request.response().items.first else {
+                outcome["error"] = "No song in the Apple Music catalog has this ID."
+                return outcome
+            }
+            outcome["title"] = .string(song.title)
+            outcome["artistName"] = .string(song.artistName)
+            let find = MusicPlaylistScripts.findTrack(
+                name: song.title,
+                artist: song.artistName,
+                album: song.albumTitle ?? ""
+            )
+            func found() async throws -> String? {
+                let id = try await self.executeAppleScript(MusicPlaylistScripts.source, calling: find).stringValue
+                return id.flatMap { $0.isEmpty ? nil : $0 }
+            }
+            if let trackID = try await found() {
+                outcome["trackID"] = .string(trackID)
+                outcome["addedToLibrary"] = false
+                return outcome
+            }
+            var components = URLComponents(string: "https://api.music.apple.com/v1/me/library")!
+            components.queryItems = [URLQueryItem(name: "ids[songs]", value: catalogID)]
+            var add = URLRequest(url: components.url!)
+            add.httpMethod = "POST"
+            _ = try await MusicDataRequest(urlRequest: add).response()
+            outcome["addedToLibrary"] = true
+            for _ in 0 ..< Self.catalogWaitSeconds / 2 {
+                try await Task.sleep(for: .seconds(2))
+                if let trackID = try await found() {
+                    outcome["trackID"] = .string(trackID)
+                    return outcome
+                }
+            }
+            outcome["pending"] = true
+            outcome["note"] =
+                "The song was added to the library, but Music hasn't shown it yet. Call again with the same catalog ID to add it to the playlist."
+        } catch {
+            outcome["error"] = .string(error.localizedDescription)
+        }
+        return outcome
     }
 
     /// Runs a handler of a script that sends Apple events to Music, off the main thread.

@@ -1,3 +1,10 @@
+## 2026-12-12 - Apple Music catalog songs in music_playlist_add_tracks (#63)
+
+**What changed**: `music_playlist_add_tracks` takes `catalogIDs` (song IDs from `music_catalog_search`), and a catalog ID given in `trackIDs` is treated the same. Each song is added to the library through the Apple Music API (`POST /v1/me/library?ids[songs]=`), because `MusicLibrary.add(_:)` is unavailable on macOS, then found in Music by name, artist and album and added to the playlist. The result's `catalog` list reports each song.
+
+**Verified**: `MusicPlaylistWritesTests` pass (11). Live on the MacBook Pro with a Debug build run from Xcode in place of the installed app: catalog song 1451077338 (Kiasmos, "Looped"), not in the library, came back `addedToLibrary: true` with track `EA4C42F0047D2C28`, and `music_playlist_tracks` then listed it in the scratch playlist "iMCP catalog add test".
+
+**Not deployed**: no installed build carries this yet. A claude.ai connector session keeps the tool list it started with, so `catalogIDs` reached the app as a string there; `trackIDs` works from such a session.
 ## 2026-12-12 - Notes batch guards in the default folder, one-call guards, and result cards for changes only
 
 **What changed**:

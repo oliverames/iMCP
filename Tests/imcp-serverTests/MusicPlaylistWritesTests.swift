@@ -147,4 +147,42 @@ final class MusicPlaylistWritesTests: XCTestCase {
             ["id": "ID", "name": "Mix", "trackCount": 0]
         )
     }
+
+    func testCatalogIDsAreNumericSongIDsWithoutRepeats() throws {
+        XCTAssertEqual(try MusicPlaylistWrites.validatedCatalogIDs(from: nil), [])
+        XCTAssertEqual(
+            try MusicPlaylistWrites.validatedCatalogIDs(from: ["1440857781", " 1440857781", "310730204"]),
+            ["1440857781", "310730204"]
+        )
+        for bad: Value in [["pl.u-abc"], ["i.B0xyz"], [""], [12], "1440857781", ["12a"]] {
+            XCTAssertThrowsError(try MusicPlaylistWrites.validatedCatalogIDs(from: bad), "\(bad)")
+        }
+    }
+
+    func testAnAdditionNeedsTrackOrCatalogIDsAndCapsThemTogether() throws {
+        let track = "0123456789ABCDEF"
+        XCTAssertThrowsError(try MusicPlaylistWrites.validatedAddition(trackIDs: nil, catalogIDs: nil))
+        XCTAssertThrowsError(try MusicPlaylistWrites.validatedAddition(trackIDs: [], catalogIDs: nil))
+        let catalogOnly = try MusicPlaylistWrites.validatedAddition(trackIDs: nil, catalogIDs: ["1440857781"])
+        XCTAssertEqual(catalogOnly.tracks, [])
+        XCTAssertEqual(catalogOnly.catalog, ["1440857781"])
+        let both = try MusicPlaylistWrites.validatedAddition(trackIDs: [.string(track)], catalogIDs: ["1"])
+        XCTAssertEqual(both.tracks, [track])
+        // A catalog ID in trackIDs is still a catalog song.
+        let mixed = try MusicPlaylistWrites.validatedAddition(
+            trackIDs: [.string(track), "1451077338"],
+            catalogIDs: nil
+        )
+        XCTAssertEqual(mixed.tracks, [track])
+        XCTAssertEqual(mixed.catalog, ["1451077338"])
+        let many: Value = .array((1 ... MusicPlaylistWrites.maximumTracks).map { .string(String($0)) })
+        XCTAssertThrowsError(try MusicPlaylistWrites.validatedAddition(trackIDs: [.string(track)], catalogIDs: many))
+    }
+
+    func testTheFindHandlerTakesTheSongAsArguments() {
+        let call = MusicPlaylistScripts.findTrack(name: "A \" quote", artist: "B", album: "C")
+        XCTAssertEqual(call.name, "findtrack")
+        XCTAssertEqual(call.parameters, [.string("A \" quote"), .string("B"), .string("C")])
+        XCTAssertTrue(MusicPlaylistScripts.source.contains("on findtrack(trackName, trackArtist, trackAlbum)"))
+    }
 }
