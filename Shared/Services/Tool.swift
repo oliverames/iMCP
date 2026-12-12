@@ -51,6 +51,30 @@ public struct Tool: Sendable {
 }
 
 extension Tool {
+    /// The arguments with JSON text decoded where the schema takes an array or an object.
+    ///
+    /// A client keeps the tool list it fetched, sometimes long after an update. It doesn't know an
+    /// argument added since, and sends an array or object for it as JSON text (claude.ai does). Reading
+    /// that text as the value it spells lets a new argument work before the client lists the tools again.
+    /// Text that isn't JSON of the schema's type is left as it is, for the tool to refuse.
+    func decodingJSONText(in arguments: [String: Value]) -> [String: Value] {
+        guard arguments.values.contains(where: { $0.stringValue != nil }),
+            let schema = try? rawInputSchema ?? Value(inputSchema),
+            let properties = schema.objectValue?["properties"]?.objectValue
+        else { return arguments }
+        var arguments = arguments
+        for (name, value) in arguments {
+            guard let text = value.stringValue,
+                let type = properties[name]?.objectValue?["type"]?.stringValue,
+                type == "array" || type == "object",
+                let decoded = try? JSONDecoder().decode(Value.self, from: Data(text.utf8)),
+                type == "array" ? decoded.arrayValue != nil : decoded.objectValue != nil
+            else { continue }
+            arguments[name] = decoded
+        }
+        return arguments
+    }
+
     /// The tool as `tools/list` returns it to clients.
     func listing() throws -> MCP.Tool { try listing(extraMeta: [:]) }
 

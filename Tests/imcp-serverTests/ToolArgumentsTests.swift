@@ -12,6 +12,38 @@ final class ToolArgumentsTests: XCTestCase {
         ISO8601DateFormatter.lenientDate(fromISO8601String: string)
     }
 
+    // MARK: - Arguments from a client with an older tool list
+
+    func testJSONTextIsReadAsTheArrayOrObjectTheSchemaTakes() {
+        let tool = Tool(
+            name: "example",
+            description: "example",
+            inputSchema: .object(
+                properties: [
+                    "ids": .array(items: .string()),
+                    "expected": .object(additionalProperties: .schema(.string())),
+                    "title": .string(),
+                ],
+                additionalProperties: false
+            ),
+            annotations: .init(readOnlyHint: false)
+        ) { _ in "ok" }
+        let decoded = tool.decodingJSONText(in: [
+            "ids": "[\"a\", \"b\"]", "expected": "{\"a\": \"folder\"}", "title": "[\"kept as text\"]",
+            "unknown": "[1]",
+        ])
+        XCTAssertEqual(decoded["ids"], ["a", "b"])
+        XCTAssertEqual(decoded["expected"], ["a": "folder"])
+        // A string argument stays a string, and so does one the schema doesn't name.
+        XCTAssertEqual(decoded["title"], "[\"kept as text\"]")
+        XCTAssertEqual(decoded["unknown"], "[1]")
+        // Text that isn't JSON of the schema's type is left for the tool to refuse.
+        let left = tool.decodingJSONText(in: ["ids": "{\"a\": 1}", "expected": "not json"])
+        XCTAssertEqual(left["ids"], "{\"a\": 1}")
+        XCTAssertEqual(left["expected"], "not json")
+        XCTAssertEqual(tool.decodingJSONText(in: ["ids": ["a"]])["ids"], ["a"])
+    }
+
     // MARK: - messages_fetch
 
     // MARK: - events_fetch

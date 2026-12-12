@@ -2547,13 +2547,15 @@ actor ServerNetworkManager {
             let services = await self.services
             let matchedService = services.first { $0.tools.contains { $0.name == params.name } }
             let matchedTool = matchedService?.tools.first { $0.name == params.name }
+            // What the call is classified, confirmed and run with: the arguments as the tool's schema reads them.
+            let callArguments = matchedTool?.decodingJSONText(in: params.arguments ?? [:]) ?? params.arguments ?? [:]
             let defaultServiceName = matchedService.map(Self.serviceDisplayName) ?? "Unknown"
             let defaultIsWrite = matchedTool?.isWrite ?? false
             // A Siri call the arguments make a read (a dry run, a workspace preview) is a read
             // even though the tool can change things, so it needs no Siri-writes allowance and
             // no signed confirmation: the client's policy is asked about it as a reader.
             let effectiveIsWrite =
-                matchedTool.map { workspaceCallIsWrite($0, arguments: params.arguments ?? [:]) } ?? false
+                matchedTool.map { workspaceCallIsWrite($0, arguments: callArguments) } ?? false
             let effectiveAllowed: (@Sendable (Tool) async -> Bool)?
             if confirmWrite != nil, !effectiveIsWrite, let allowed = isToolAllowed {
                 effectiveAllowed = { tool in
@@ -2641,7 +2643,7 @@ actor ServerNetworkManager {
             }
 
             if isRemote,
-                let refusal = EngineCatalog.shared.remoteRefusal(of: params.arguments ?? [:], tool: params.name)
+                let refusal = EngineCatalog.shared.remoteRefusal(of: callArguments, tool: params.name)
             {
                 log.notice("Tool call rejected: \(params.name) is local only")
                 await record(.denied, detail: "Local-only tool from a remote client")
@@ -2677,7 +2679,7 @@ actor ServerNetworkManager {
             // which also stands in for the Mac's own confirmation window.
             var siriConfirmed = false
             if let confirmWrite, let tool = matchedTool, effectiveIsWrite {
-                guard await confirmWrite(tool, params.arguments ?? [:], params._meta) else {
+                guard await confirmWrite(tool, callArguments, params._meta) else {
                     log.notice("Tool call rejected: \(params.name) has no valid Siri confirmation")
                     let detail = client.isPairedPhone ? "No confirmation from the iPhone" : "No confirmation from Siri"
                     let message =
@@ -2750,7 +2752,7 @@ actor ServerNetworkManager {
 
                     let viewData = ToolViewDataBox()
                     // A card is for a change. A read action of a tool that also writes, a preview and a dry run get none.
-                    let arguments = params.arguments ?? [:]
+                    let arguments = callArguments
                     let changed =
                         workspaceCallIsWrite(tool, arguments: arguments)
                         && !(tool.name.hasPrefix("reminders_")
@@ -2773,7 +2775,7 @@ actor ServerNetworkManager {
                                         try await ToolCallApproval.execute(
                                             tool: effectiveTool,
                                             in: service,
-                                            arguments: params.arguments ?? [:],
+                                            arguments: callArguments,
                                             clientName: resolvedClient,
                                             isToolAllowed: effectiveAllowed,
                                             effectiveIsWrite: effectiveIsWrite
