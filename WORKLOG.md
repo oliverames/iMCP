@@ -1,3 +1,15 @@
+## 2026-12-12 - Build 50: new arguments work from clients with an older tool list (#66)
+
+**What changed**: the claude.ai connector kept build 48's tool list after build 49 was installed, in a session started after the install too, and sent `expectedFolders` and `catalogIDs` as JSON text, which build 49 refused. `Tool.decodingJSONText(in:)` now reads a string as the array or object it spells when the tool's schema takes one, before the call is classified, confirmed and run.
+
+**Verified**: `imcp-serverTests` pass (2,410). Live on build 50 on the MacBook Pro, from a session holding the build 48 tool list: one `notes_batch_move` with `expectedFolders` moved the note in the default folder and refused the one given the wrong folder; `expectedContentHashes` refused a wrong hash and moved with the right one; `notes_batch_delete` with both guards deleted two notes; `music_playlist_add_tracks` took `catalogIDs` as an array.
+
+**Deployed**: build 50 on the MacBook Pro only, built as build 49 was; build 49 is at `../iMCP-backups/iMCP-before-build-50-2026-12-12.app`. home-server still runs build 48.
+
+**Open**: the cards have not been looked at in a client (#64), and nothing tells a client the tool list changed after an update (#67).
+
+---
+
 ## 2026-12-12 - Build 49 on the MacBook Pro, live checks, and writing 3.3.11
 
 **Deployed**: Signed dev-bootstrap Mac Release build 49 from `ffde698a` (helper embedded, `Scripts/verify-install.sh` passed), installed on the MacBook Pro only; the build 48 app is at `../iMCP-backups/iMCP-before-build-49-2026-12-12.app`. Shell `xcodebuild` is blocked by a hook, so the build was made with the Xcode MCP's BuildProject from a scratch worktree whose `iMCP` scheme ran Release with `EMBED_HOME_HELPER = YES`; neither edit was committed. home-server still runs build 48: SSH needed a 1Password key approval.
