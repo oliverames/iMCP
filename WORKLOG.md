@@ -1,3 +1,17 @@
+## 2026-12-12 - Builds 51 and 52: tool list notice (#68) and card fixes (#69)
+
+**What changed**:
+- **#68 (build 51)**: the claude.ai connector opens no GET stream and sends no `tools/list` on a normal session, so `notifications/tools/list_changed` never reached it. iMCP+ now keeps a digest of the list each token or grant last fetched and, when a session starts with a different list, sends the notice ahead of the answer to its next request, once per session, until the client fetches the list.
+- **#69 (build 52)**: the `messages_send` result carries the service the message went out on and its delivery state (`object.service`, `isDelivered`, `error`; `instrument.requested` when another service was asked for), an iMessage send waits up to 1.5 s for a receipt, and the card is green for SMS and RCS, blue for iMessage, labeled Sent, Delivered or Not delivered. The reminders card reads the PlanAction a change returns, so `reminders_update` no longer says "No reminders", and no card shows an empty-list placeholder for a result that says something.
+
+**Verified**: `imcp-serverTests` pass on the combined tree (2,413). Live on build 51: the notice was logged on new claude.ai sessions and one was followed at once by a `tools/list` for 294 tools, but a Claude Code session started afterwards still had build 48's definitions, so the list Claude hands out is held on its side (#67 stays open). The reminder result shape was read from a scratch reminder (`actionStatus` `CompletedAction`, `completedAt`). Cards rendered in headless Chrome for each case.
+
+**Deployed**: build 52 (`219dd896`) on the MacBook Pro only, built with the Xcode MCP as before; build 51 is at `../iMCP-backups/iMCP-before-build-52-2026-12-12.app`. home-server still runs build 48.
+
+**Not verified**: the cards in a client on build 52, and a send that goes out as SMS without SMS being asked for.
+
+---
+
 ## 2026-12-12 - Build 50: new arguments work from clients with an older tool list (#66)
 
 **What changed**: the claude.ai connector kept build 48's tool list after build 49 was installed, in a session started after the install too, and sent `expectedFolders` and `catalogIDs` as JSON text, which build 49 refused. `Tool.decodingJSONText(in:)` now reads a string as the array or object it spells when the tool's schema takes one, before the call is classified, confirmed and run.
