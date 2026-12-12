@@ -570,6 +570,75 @@ final class RemoteAccessBindingTests: XCTestCase {
         await server.closeSessions(forToken: token.id)
     }
 
+    /// The first chunk of a streamed answer, as text.
+    private func firstChunk(of response: MCP.HTTPResponse) async throws -> String {
+        guard case .stream(let stream, _) = response else { return "" }
+        var iterator = stream.makeAsyncIterator()
+        return String(decoding: try await iterator.next() ?? Data(), as: UTF8.self)
+    }
+
+    private func rpc(_ method: String, secret: String, sessionID: String) -> HTTPRequestMessage {
+        var message = request(secret: secret, sessionID: sessionID)
+        message.body = Data(#"{"jsonrpc":"2.0","id":7,"method":"\#(method)"}"#.utf8)
+        return message
+    }
+
+    /// claude.ai keeps no stream open for notices and doesn't ask for the tool list again by itself,
+    /// so a client whose list is out of date hears of it on the answer to its next request.
+    func testAClientWithAnOlderToolListIsToldOnItsNextRequestUntilItFetchesTheList() async throws {
+        let store = try makeStore()
+        let (token, secret) = AccessToken.make(name: "Laptop", permissions: .readOnly)
+        try store.add(token)
+        let suite = "RemoteAccessTests.toolList.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(TestDefaults.suite(named: suite))
+        addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
+        let digest = LockedList<String>()
+        digest.append("build-49")
+        let server = RemoteAccessServer.forTesting(
+            tokenStore: store,
+            toolListDigest: { _ in digest.last },
+            toolListDefaults: defaults
+        ) { _ in MCP.Server(name: "test", version: "1") }
+        let notice = "notifications/tools/list_changed"
+
+        func start() async throws -> String {
+            let started = await server.respond(to: request(secret: secret), from: first)
+            return try XCTUnwrap(started.headers[HTTPHeaderName.sessionID])
+        }
+        // A client that never fetched the list is told once in a session.
+        let session = try await start()
+        let told = try await firstChunk(
+            of: await server.respond(to: rpc("ping", secret: secret, sessionID: session), from: first)
+        )
+        XCTAssertTrue(told.contains(notice), told)
+        let again = try await firstChunk(
+            of: await server.respond(to: rpc("ping", secret: secret, sessionID: session), from: first)
+        )
+        XCTAssertFalse(again.contains(notice))
+
+        // A new session is told again, until the client fetches the list.
+        let second = try await start()
+        _ = await server.respond(to: rpc("tools/list", secret: secret, sessionID: second), from: first)
+        let quiet = try await firstChunk(
+            of: await server.respond(to: rpc("ping", secret: secret, sessionID: second), from: first)
+        )
+        XCTAssertFalse(quiet.contains(notice))
+        let third = try await start()
+        let current = try await firstChunk(
+            of: await server.respond(to: rpc("ping", secret: secret, sessionID: third), from: first)
+        )
+        XCTAssertFalse(current.contains(notice))
+
+        // After an update the list differs, and the next session is told.
+        digest.append("build-50")
+        let updated = try await start()
+        let heard = try await firstChunk(
+            of: await server.respond(to: rpc("ping", secret: secret, sessionID: updated), from: first)
+        )
+        XCTAssertTrue(heard.contains(notice), heard)
+        await server.closeSessions(forToken: token.id)
+    }
+
     func testOtherNodeIsRejectedForNewAndExistingSessions() async throws {
         let store = try makeStore()
         let (token, secret) = AccessToken.make(name: "Laptop", permissions: .readOnly)
@@ -2992,6 +3061,8 @@ extension RemoteAccessServer {
     static func forTesting(
         tokenStore: AccessTokenStore,
         idleSessionTimeout: TimeInterval = RemoteAccessServer.sessionIdleTimeout,
+        toolListDigest: (@Sendable (UUID) async -> String?)? = nil,
+        toolListDefaults: UserDefaults = .standard,
         makeSessionServer: @escaping @Sendable (UUID) async -> MCP.Server?
     ) -> RemoteAccessServer {
         RemoteAccessServer(
@@ -2999,6 +3070,8 @@ extension RemoteAccessServer {
             stateDirectory: URL(filePath: "/nonexistent/Tailscale"),
             makeNode: { _ in throw CancellationError() },
             makeSessionServer: makeSessionServer,
+            toolListDigest: toolListDigest,
+            toolListDefaults: toolListDefaults,
             idleSessionTimeout: idleSessionTimeout
         )
     }

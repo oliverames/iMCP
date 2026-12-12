@@ -283,12 +283,19 @@ actor RemoteAccessServer {
         let server: MCP.Server
         var lastActivity: Date
         var openStreams: Int
+        /// Whether the next answered request also tells the client that the tool list changed.
+        var announcesToolList = false
     }
 
     private let tokenStore: AccessTokenStore
     private let stateDirectory: URL
     private let makeNode: @Sendable (TailnetNodeConfiguration) async throws -> any TailnetNode
     private let makeSessionServer: @Sendable (UUID) async -> MCP.Server?
+    /// A digest of the tool list a token or grant is offered now, or `nil` when it can't be told.
+    private let toolListDigest: (@Sendable (UUID) async -> String?)?
+    /// Where the digest of the list each token or grant last fetched is kept.
+    private let toolListDefaults: UserDefaults
+    static let fetchedToolListsKey = "remoteToolListsFetched"
     /// How long iMCP trusts a whois answer before it asks again.
     private let peerLifetime: TimeInterval
     private let idleSessionTimeout: TimeInterval
@@ -357,6 +364,8 @@ actor RemoteAccessServer {
         stateDirectory: URL,
         makeNode: @escaping @Sendable (TailnetNodeConfiguration) async throws -> any TailnetNode,
         makeSessionServer: @escaping @Sendable (UUID) async -> MCP.Server?,
+        toolListDigest: (@Sendable (UUID) async -> String?)? = nil,
+        toolListDefaults: UserDefaults = .standard,
         peerLifetime: TimeInterval = 60,
         idleSessionTimeout: TimeInterval = RemoteAccessServer.sessionIdleTimeout,
         makeLocalListener: @escaping @Sendable () async throws -> any LocalForwardListener = {
@@ -369,6 +378,8 @@ actor RemoteAccessServer {
         self.stateDirectory = stateDirectory
         self.makeNode = makeNode
         self.makeSessionServer = makeSessionServer
+        self.toolListDigest = toolListDigest
+        self.toolListDefaults = toolListDefaults
         self.peerLifetime = peerLifetime
         self.idleSessionTimeout = idleSessionTimeout
         self.makeLocalListener = makeLocalListener
@@ -1421,9 +1432,20 @@ actor RemoteAccessServer {
             }
             session.lastActivity = Date()
             sessions[sessionID] = session
-            let response = await session.transport.handleRequest(request)
+            let rpcMethod = message.method == "POST" ? Self.rpcMethod(of: message.body) : nil
+            var response = await session.transport.handleRequest(request)
             if case .stream = response {
                 sessions[sessionID]?.openStreams += 1
+            }
+            if rpcMethod == "tools/list", response.statusCode == 200 {
+                await toolListWasFetched(by: caller.id)
+            } else if rpcMethod != nil, sessions[sessionID]?.announcesToolList == true,
+                case .stream(let stream, let headers) = response
+            {
+                // A client that keeps no stream open for notices (claude.ai keeps none) hears it here.
+                sessions[sessionID]?.announcesToolList = false
+                response = .stream(Self.announcingToolListChange(before: stream), headers: headers)
+                log.notice("Told \(caller.name, privacy: .public) that its tool list changed")
             }
             if message.method == "DELETE", response.statusCode == 200 {
                 await closeSessions { $0.transport === session.transport }
@@ -1546,6 +1568,11 @@ actor RemoteAccessServer {
             lastActivity: Date(),
             openStreams: openStreams
         )
+        // A client that fetched another list last time, on an older build or under other settings,
+        // is told to fetch it again. It is told on every new session until it does.
+        if let digest = await toolListDigest?(tokenID), fetchedToolLists[tokenID.uuidString] != digest {
+            sessions[sessionID]?.announcesToolList = true
+        }
         tokenUsageHandler?()
         sessionStartedHandler?(
             ConnectionNotificationInfo(
@@ -1627,6 +1654,9 @@ actor RemoteAccessServer {
     /// Tells clients to fetch their tool lists again.
     /// Pass a token to notify only the sessions that use it.
     func notifyToolListChanged(forToken id: UUID? = nil) async {
+        for (sessionID, session) in sessions where id == nil || session.tokenID == id {
+            sessions[sessionID]?.announcesToolList = true
+        }
         for session in sessions.values where id == nil || session.tokenID == id {
             do {
                 try await session.server.notify(ToolListChangedNotification.message())
@@ -1638,6 +1668,52 @@ actor RemoteAccessServer {
 
     private static func bearerToken(in request: MCP.HTTPRequest) -> String? {
         FunnelPolicy.bearerToken(in: request.header(HTTPHeaderName.authorization))
+    }
+
+    /// The digest of the list each token or grant last fetched, keyed by its id.
+    private var fetchedToolLists: [String: String] {
+        toolListDefaults.dictionary(forKey: Self.fetchedToolListsKey) as? [String: String] ?? [:]
+    }
+
+    /// Records that a token or grant has the current tool list, so its sessions are not told again.
+    private func toolListWasFetched(by id: UUID) async {
+        guard let digest = await toolListDigest?(id) else { return }
+        var fetched = fetchedToolLists
+        fetched[id.uuidString] = digest
+        toolListDefaults.set(fetched, forKey: Self.fetchedToolListsKey)
+        log.notice("A remote client fetched the current tool list")
+        for (sessionID, session) in sessions where session.tokenID == id {
+            sessions[sessionID]?.announcesToolList = false
+        }
+    }
+
+    /// The method of a JSON-RPC request, or `nil` for a notification, a response, a batch or anything else.
+    private static func rpcMethod(of body: Data) -> String? {
+        guard let message = try? JSONSerialization.jsonObject(with: body) as? [String: Any], message["id"] != nil
+        else { return nil }
+        return message["method"] as? String
+    }
+
+    static let toolListChangedEvent = Data(
+        "event: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n\n".utf8
+    )
+
+    /// The answer to a request, with the notice that the tool list changed sent ahead of it on the same stream.
+    static func announcingToolListChange(
+        before stream: AsyncThrowingStream<Data, Swift.Error>
+    ) -> AsyncThrowingStream<Data, Swift.Error> {
+        AsyncThrowingStream { continuation in
+            continuation.yield(toolListChangedEvent)
+            let forwarding = Task {
+                do {
+                    for try await chunk in stream { continuation.yield(chunk) }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in forwarding.cancel() }
+        }
     }
 
     private static func isInitializeRequest(_ body: Data) -> Bool {

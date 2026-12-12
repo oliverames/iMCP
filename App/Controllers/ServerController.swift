@@ -1631,11 +1631,25 @@ extension RemoteAccessServer {
     }
 
     init(tokenStore: AccessTokenStore, networkManager: ServerNetworkManager) {
+        let permissions: @Sendable (UUID) -> ToolPermissions? = { tokenID in
+            tokenStore.token(id: tokenID)?.permissions ?? OAuthAuthority.shared.grant(id: tokenID)?.permissions
+        }
         self.init(
             tokenStore: tokenStore,
             stateDirectory: Self.nodeStateDirectory,
-            makeNode: { try await EmbeddedTailnetNode.start($0) }
-        ) { [weak networkManager] tokenID in
+            makeNode: { try await EmbeddedTailnetNode.start($0) },
+            makeSessionServer: Self.sessionServer(tokenStore: tokenStore, networkManager: networkManager),
+            toolListDigest: { [weak networkManager] tokenID in
+                await networkManager?.toolListDigest { permissions(tokenID)?.allows($0) ?? false }
+            }
+        )
+    }
+
+    private static func sessionServer(
+        tokenStore: AccessTokenStore,
+        networkManager: ServerNetworkManager
+    ) -> @Sendable (UUID) async -> MCP.Server? {
+        { [weak networkManager] tokenID in
             guard let networkManager else { return nil }
             let server = MCP.Server.iMCP()
             // A valid access token approves a remote session,
@@ -2875,6 +2889,13 @@ actor ServerNetworkManager {
                 isError: true
             )
         }
+    }
+
+    /// A digest of the tool list a client is offered now, as `tools/list` would return it.
+    func toolListDigest(_ isToolAllowed: (@Sendable (Tool) async -> Bool)?) async -> String? {
+        let offered = await offeredTools(isToolAllowed)
+        guard let tools = try? offered.map({ try AppWidget.listing(of: $0) }) else { return nil }
+        return AppWidget.digest(of: tools)
     }
 
     /// The tools that a client is offered now, each once.
