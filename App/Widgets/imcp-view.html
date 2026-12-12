@@ -1137,7 +1137,8 @@ body {
   function renderMessageSent(data) {
     const sent = data && data.object && typeof data.object === "object" ? data.object : {};
     const to = data && data.recipient && typeof data.recipient === "object" ? data.recipient : {};
-    const service = str(data && data.instrument && data.instrument.name, 20);
+    // The service the message went out on, from its own row when it was found, else the one asked for.
+    const service = str(sent.service || (data && data.instrument && data.instrument.name), 20);
     const card = el("article", "card thread");
     const name = oneLine(to.name, 120) || handleText(to["@id"]);
     if (name) card.append(el("div", "to", "To: ", el("b", null, name)));
@@ -1147,7 +1148,9 @@ body {
     // A file sent alone has no text: show its name.
     const file = str(sent.name || (sent.attachment && sent.attachment.name) || (data && data.name), 200);
     box.append(el("div", "bubble", str(sent.text, 4000) || (file ? "📎 " + file : " ")));
-    box.append(el("div", "status", "Sent"));
+    // What Messages knew when the result was made. A text message (SMS) never reports delivery.
+    const failed = Number(sent.error) > 0;
+    box.append(el("div", "status" + (failed ? " missed" : ""), failed ? "Not delivered" : sent.isDelivered === true ? "Delivered" : "Sent"));
     card.append(box);
     return card;
   }

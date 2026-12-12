@@ -298,9 +298,91 @@ final class MessagesTests: XCTestCase {
                 "text": "Hi",
                 "createdAt": .string(sent.date.formatted(.iso8601)),
                 "isPartOf": ["@type": "Conversation", "@id": "iMessage;-;+15551234567"],
+                "service": "iMessage",
+                "isDelivered": false,
             ]
         )
+        XCTAssertEqual(result["instrument"], ["name": "iMessage"])
         XCTAssertNil(result["description"])
+    }
+
+    /// The card colors the bubble and words its status from these, so they are the message's own
+    /// row: the service it went out on, not the one asked for, and how far Messages says it got.
+    func testTheResultCarriesTheServiceUsedAndTheDeliveryState() {
+        func sent(_ service: String, delivered: Bool = false, error: Int = 0) -> OutgoingMessage {
+            OutgoingMessage(
+                rowID: 101,
+                id: "B6E1F0C2-0000-4000-8000-000000000001",
+                chatID: "any;-;+15551234567",
+                service: service,
+                text: "Hi",
+                date: Date(timeIntervalSinceReferenceDate: 800_000_000),
+                isFromMe: true,
+                isDelivered: delivered,
+                error: error
+            )
+        }
+        // Asked for iMessage, went as a text message.
+        let downgraded = SendRequest(destination: .recipient("+15551234567", .iMessage), text: "Hi")
+            .result(sentMessage: sent("SMS"), names: nil)
+        XCTAssertEqual(downgraded["instrument"], ["name": "SMS", "requested": "iMessage"])
+        XCTAssertEqual(downgraded["object"]?.objectValue?["service"], "SMS")
+        XCTAssertEqual(downgraded["object"]?.objectValue?["isDelivered"], false)
+        XCTAssertNil(downgraded["object"]?.objectValue?["error"])
+
+        // A conversation names no service, so it comes from the message.
+        let chat = SendRequest(destination: .chat("any;-;+15551234567"), text: "Hi")
+        XCTAssertEqual(chat.result(sentMessage: sent("SMS"), names: nil)["instrument"], ["name": "SMS"])
+        XCTAssertNil(chat.result(sentMessage: nil, names: nil)["instrument"])
+
+        let delivered = chat.result(sentMessage: sent("iMessage", delivered: true), names: nil)
+        XCTAssertEqual(delivered["object"]?.objectValue?["isDelivered"], true)
+        let failed = chat.result(sentMessage: sent("iMessage", error: 22), names: nil)
+        XCTAssertEqual(failed["object"]?.objectValue?["error"], 22)
+    }
+
+    func testASendWaitsBrieflyForAnIMessageReceiptAndNotAtAllForATextMessage() async {
+        func message(_ service: String, delivered: Bool = false) -> OutgoingMessage {
+            OutgoingMessage(
+                rowID: 7,
+                id: "A",
+                chatID: nil,
+                service: service,
+                text: "Hi",
+                date: Date(),
+                isFromMe: true,
+                isDelivered: delivered
+            )
+        }
+        var reads = 0
+        let text = await MessageService.settledDelivery(
+            of: message("SMS"),
+            timeout: .seconds(5),
+            interval: .milliseconds(1)
+        ) {
+            reads += 1
+            return nil
+        }
+        XCTAssertEqual(reads, 0)
+        XCTAssertFalse(text.isDelivered)
+
+        let delivered = await MessageService.settledDelivery(
+            of: message("iMessage"),
+            timeout: .seconds(5),
+            interval: .milliseconds(1)
+        ) {
+            reads += 1
+            return message("iMessage", delivered: reads >= 2)
+        }
+        XCTAssertTrue(delivered.isDelivered)
+        XCTAssertEqual(reads, 2)
+
+        let waiting = await MessageService.settledDelivery(
+            of: message("iMessage"),
+            timeout: .milliseconds(20),
+            interval: .milliseconds(5)
+        ) { message("iMessage") }
+        XCTAssertFalse(waiting.isDelivered)
     }
 
     func testSendWithoutAFoundMessageSucceedsWithoutAnID() async throws {
