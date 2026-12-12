@@ -132,7 +132,7 @@ final class MusicService: Service {
                         description: "Maximum results per type",
                         default: .int(defaultSearchLimit),
                         minimum: 1,
-                        maximum: 50
+                        maximum: 25
                     ),
                     "offset": .integer(
                         description: "Offset into the results",
@@ -242,7 +242,7 @@ final class MusicService: Service {
         Tool(
             name: "music_playlist_add_tracks",
             description:
-                "Add tracks to a playlist that the user filled themselves. trackIDs are tracks already in the library, from music_playlist_tracks of the library playlist or of another playlist; IDs that aren't in the library are reported in notFound and skipped. catalogIDs are Apple Music catalog songs, from music_catalog_search results of type song, which need not be in the library: each is added to the library first (this needs an Apple Music subscription with Sync Library on), then to the playlist once Music shows it, which can take up to \(Self.catalogWaitSeconds) seconds per song. The result's catalog list says what happened to each; one that Music hasn't shown yet is marked pending and can be added by calling again. A track that is already in the playlist is added again. Smart playlists, folders, and playlists that Music manages can't be changed. With iCloud Music Library on, Music may undo a change a few seconds later, so read the playlist again to confirm. Allowed only while \"Allow tools that make changes\" is on in iMCP+'s Music settings.",
+                "Add tracks to a playlist that the user filled themselves. trackIDs are tracks already in the library, from music_playlist_tracks of the library playlist or of another playlist; IDs that aren't in the library are reported in notFound and skipped. catalogIDs are Apple Music catalog songs, from music_catalog_search results of type song, which need not be in the library: they are added to the library together (this needs an Apple Music subscription with Sync Library on), then to the playlist in the order given as Music shows them. Up to \(MusicCatalogAdd.inlineLimit) catalog songs are handled before the call answers, waiting up to \(Int(MusicCatalogAdd.inlineWait.components.seconds)) seconds in all; the result's catalog list says what happened to each, and one that Music hasn't shown yet is marked pending and can be added by calling again. More than that (or background: true) starts a job and answers at once with a jobID: the job keeps adding songs as Music shows them for up to \(Int(MusicCatalogAdd.jobWait.components.seconds / 60)) minutes. Call again with only jobID to read its status, counts and the songs still pending or failed; send up to \(MusicPlaylistWrites.maximumTracks) songs per call rather than many small calls. A job is forgotten when iMCP+ restarts. A track that is already in the playlist is added again. Smart playlists, folders, and playlists that Music manages can't be changed. With iCloud Music Library on, Music may undo a change a few seconds later, so read the playlist again to confirm. Allowed only while \"Allow tools that make changes\" is on in iMCP+'s Music settings.",
             inputSchema: .object(
                 properties: [
                     "id": .string(description: "The playlist's ID, from music_playlists_list"),
@@ -260,8 +260,16 @@ final class MusicService: Service {
                         minItems: 1,
                         maxItems: MusicPlaylistWrites.maximumTracks
                     ),
+                    "background": .boolean(
+                        description:
+                            "Answer at once with a jobID and add the catalog songs in the background. On by default above \(MusicCatalogAdd.inlineLimit) catalog songs"
+                    ),
+                    "jobID": .string(
+                        description:
+                            "Read the status of a job this tool started. Pass it alone, with no songs; nothing is added. A client that can only send id may pass the job's ID there"
+                    ),
                 ],
-                required: ["id"],
+                required: [],
                 additionalProperties: false
             ),
             annotations: .init(
@@ -271,35 +279,63 @@ final class MusicService: Service {
                 openWorldHint: false
             )
         ) { arguments in
+            // A client holding an older tool list can only send id, so a job's ID is taken there too.
+            let askedJob =
+                arguments["jobID"]?.stringValue
+                ?? arguments["id"]?.stringValue.flatMap { $0.count == 8 ? $0 : nil }
+            if let jobID = askedJob, !jobID.isEmpty {
+                guard let job = await MusicCatalogAdd.Jobs.shared.job(jobID) else {
+                    throw MusicPlaylistWriteError.invalid(
+                        "no job has the ID \(jobID). Jobs are forgotten when iMCP+ restarts; read the playlist to see what was added"
+                    )
+                }
+                // A status read changes nothing, so it draws no card.
+                ToolCallContext.viewData?.set(AppWidget.hideCardKey, .bool(true))
+                return job.value()
+            }
             let id = try Self.playlistID(from: arguments["id"])
             let wanted = try MusicPlaylistWrites.validatedAddition(
                 trackIDs: arguments["trackIDs"],
                 catalogIDs: arguments["catalogIDs"]
             )
-            var trackIDs = wanted.tracks
-            var catalog: [Value] = []
-            if !wanted.catalog.isEmpty {
-                try await self.authorizeCatalogAccess()
-                for catalogID in wanted.catalog {
-                    let outcome = await self.libraryTrack(forCatalogSong: catalogID)
-                    if let trackID = outcome["trackID"]?.stringValue, !trackIDs.contains(trackID) {
-                        trackIDs.append(trackID)
-                    }
-                    catalog.append(.object(outcome))
-                }
-            }
-            guard !trackIDs.isEmpty else {
-                return Value.object([
-                    "id": .string(id), "added": .array([]), "notFound": .array([]), "catalog": .array(catalog),
-                ])
-            }
+            // This also refuses a playlist that is missing or can't be changed before any song is added to the library.
             let result = try await self.executeAppleScript(
                 MusicPlaylistScripts.source,
-                calling: MusicPlaylistScripts.addTracks(playlistID: id, trackIDs: trackIDs)
+                calling: MusicPlaylistScripts.addTracks(playlistID: id, trackIDs: wanted.tracks)
             )
             let changed = try MusicPlaylistResults.changed(from: result, playlistID: id, changedKey: "added")
-            guard !catalog.isEmpty, var object = changed.objectValue else { return changed }
-            object["catalog"] = .array(catalog)
+            guard !wanted.catalog.isEmpty else { return changed }
+            try await self.authorizeCatalogAccess()
+
+            let job = await MusicCatalogAdd.Jobs.shared.start(
+                playlistID: id,
+                songs: wanted.catalog.map { MusicCatalogAdd.Song(catalogID: $0) }
+            )
+            let inBackground =
+                arguments["background"]?.boolValue ?? (wanted.catalog.count > MusicCatalogAdd.inlineLimit)
+            if inBackground {
+                Task.detached(priority: .userInitiated) {
+                    await self.addCatalogSongs(job: job.id, wait: MusicCatalogAdd.jobWait)
+                }
+                var object = job.value().objectValue ?? [:]
+                object["name"] = changed.objectValue?["name"]
+                if !wanted.tracks.isEmpty {
+                    object["added"] = changed.objectValue?["added"]
+                    object["notFound"] = changed.objectValue?["notFound"]
+                }
+                return Value.object(object)
+            }
+            await self.addCatalogSongs(job: job.id, wait: MusicCatalogAdd.inlineWait)
+            guard let finished = await MusicCatalogAdd.Jobs.shared.job(job.id), var object = changed.objectValue
+            else { return changed }
+            if let failure = finished.failure { throw MusicPlaylistWriteError.scriptFailed(failure) }
+            let addedHere = finished.songs.filter(\.addedToPlaylist).compactMap(\.trackID)
+            object["added"] = .array((changed.objectValue?["added"]?.arrayValue ?? []) + addedHere.map(Value.string))
+            if let after = object["trackCountAfter"]?.intValue {
+                object["trackCountAfter"] = .int(after + addedHere.count)
+            }
+            object["catalog"] = .array(finished.songs.map { $0.value(finished: true) })
+            object["timing"] = .object(finished.timing.mapValues { .double(($0 * 10).rounded() / 10) })
             return Value.object(object)
         }
 
@@ -545,60 +581,147 @@ extension MusicService {
         }
     }
 
-    /// The longest wait for Music to show a song that was just added to the library.
-    static let catalogWaitSeconds = 30
-
-    /// Gets a catalog song into the library and finds it in Music, for one catalog ID.
+    /// Gets a job's catalog songs into the library and then into its playlist, all together.
     ///
-    /// `MusicLibrary.add(_:)` is unavailable on macOS, so the song is added through the Apple Music
-    /// API's library endpoint. Music's scripting interface doesn't expose catalog IDs, so the library
-    /// track is found by the song's name, artist, and album. The answer always carries `catalogID`;
-    /// `trackID` when the track is in Music, `addedToLibrary` saying whether this call added it,
-    /// and `pending` or `error` when it couldn't be added to the playlist.
-    private func libraryTrack(forCatalogSong catalogID: String) async -> [String: Value] {
-        var outcome: [String: Value] = ["catalogID": .string(catalogID)]
-        do {
-            let request = MusicCatalogResourceRequest<Song>(matching: \.id, equalTo: MusicItemID(catalogID))
-            guard let song = try await request.response().items.first else {
-                outcome["error"] = "No song in the Apple Music catalog has this ID."
-                return outcome
-            }
-            outcome["title"] = .string(song.title)
-            outcome["artistName"] = .string(song.artistName)
-            let find = MusicPlaylistScripts.findTrack(
-                name: song.title,
-                artist: song.artistName,
-                album: song.albumTitle ?? ""
-            )
-            func found() async throws -> String? {
-                let id = try await self.executeAppleScript(MusicPlaylistScripts.source, calling: find).stringValue
-                return id.flatMap { $0.isEmpty ? nil : $0 }
-            }
-            if let trackID = try await found() {
-                outcome["trackID"] = .string(trackID)
-                outcome["addedToLibrary"] = false
-                return outcome
-            }
-            var components = URLComponents(string: "https://api.music.apple.com/v1/me/library")!
-            components.queryItems = [URLQueryItem(name: "ids[songs]", value: catalogID)]
-            var add = URLRequest(url: components.url!)
-            add.httpMethod = "POST"
-            _ = try await MusicDataRequest(urlRequest: add).response()
-            outcome["addedToLibrary"] = true
-            for _ in 0 ..< Self.catalogWaitSeconds / 2 {
-                try await Task.sleep(for: .seconds(2))
-                if let trackID = try await found() {
-                    outcome["trackID"] = .string(trackID)
-                    return outcome
+    /// `MusicLibrary.add(_:)` is unavailable on macOS, so songs are added through the Apple Music API's
+    /// library endpoint, several per request. Music's scripting interface doesn't expose catalog IDs, so
+    /// library tracks are found by name, artist and album, one script run for many songs. Music shows a
+    /// new song some seconds after the library takes it; the songs are looked for together every few
+    /// seconds until all are there or `wait` is over, and go into the playlist in the order given.
+    private func addCatalogSongs(job jobID: String, wait: Duration) async {
+        let jobs = MusicCatalogAdd.Jobs.shared
+        guard let job = await jobs.job(jobID) else { return }
+        var songs = job.songs
+        var timing: [String: Double] = [:]
+        let clock = ContinuousClock()
+        let started = clock.now
+        func seconds(since mark: ContinuousClock.Instant) -> Double {
+            let passed = (clock.now - mark).components
+            return Double(passed.seconds) + Double(passed.attoseconds) / 1e18
+        }
+        func save(finished: Bool = false, failure: String? = nil) async {
+            timing["totalSeconds"] = seconds(since: started)
+            let (songsNow, timingNow) = (songs, timing)
+            await jobs.update(jobID) { job in
+                job.songs = songsNow
+                job.timing = timingNow
+                if finished {
+                    job.isFinished = true
+                    job.finishedAt = Date()
+                    job.failure = failure
                 }
             }
-            outcome["pending"] = true
-            outcome["note"] =
-                "The song was added to the library, but Music hasn't shown it yet. Call again with the same catalog ID to add it to the playlist."
-        } catch {
-            outcome["error"] = .string(error.localizedDescription)
         }
-        return outcome
+        func chunks<T>(_ items: [T], of size: Int) -> [[T]] {
+            stride(from: 0, to: items.count, by: size).map { Array(items[$0 ..< min($0 + size, items.count)]) }
+        }
+        /// Looks for the songs Music hasn't shown yet, a chunk per script run.
+        func lookUp() async throws {
+            let awaited = songs.indices.filter { songs[$0].isAwaited && !songs[$0].title.isEmpty }
+            for indexes in chunks(awaited, of: MusicCatalogAdd.chunkSize) {
+                let found = MusicPlaylistResults.strings(
+                    ofList: try await self.executeAppleScript(
+                        MusicPlaylistScripts.source,
+                        calling: MusicPlaylistScripts.findTracks(indexes.map { songs[$0] })
+                    )
+                )
+                for (index, trackID) in zip(indexes, found) where !trackID.isEmpty {
+                    songs[index].trackID = trackID
+                }
+            }
+        }
+
+        do {
+            // The catalog's own names, which is what the library will hold.
+            var mark = clock.now
+            var catalog: [String: MusicKit.Song] = [:]
+            for ids in chunks(songs.map(\.catalogID), of: 100) {
+                let request = MusicCatalogResourceRequest<MusicKit.Song>(
+                    matching: \.id,
+                    memberOf: ids.map { MusicItemID($0) }
+                )
+                for song in try await request.response().items { catalog[song.id.rawValue] = song }
+            }
+            for index in songs.indices {
+                guard let song = catalog[songs[index].catalogID] else {
+                    songs[index].error = "No song in the Apple Music catalog has this ID."
+                    continue
+                }
+                songs[index].title = song.title
+                songs[index].artistName = song.artistName
+                songs[index].albumTitle = song.albumTitle ?? ""
+            }
+            timing["catalogSeconds"] = seconds(since: mark)
+
+            mark = clock.now
+            try await lookUp()
+            timing["lookupSeconds"] = seconds(since: mark)
+
+            // Everything that isn't in the library yet, a few requests at once.
+            mark = clock.now
+            let missing = songs.indices.filter { songs[$0].isAwaited }
+            let failures = await withTaskGroup(of: ([Int], String?).self) { group in
+                for indexes in chunks(missing, of: MusicCatalogAdd.chunkSize) {
+                    let ids = indexes.map { songs[$0].catalogID }.joined(separator: ",")
+                    group.addTask {
+                        var components = URLComponents(string: "https://api.music.apple.com/v1/me/library")!
+                        components.queryItems = [URLQueryItem(name: "ids[songs]", value: ids)]
+                        var add = URLRequest(url: components.url!)
+                        add.httpMethod = "POST"
+                        do {
+                            _ = try await MusicDataRequest(urlRequest: add).response()
+                            return (indexes, nil)
+                        } catch {
+                            return (indexes, error.localizedDescription)
+                        }
+                    }
+                }
+                var failures: [Int: String] = [:]
+                for await (indexes, failure) in group {
+                    if let failure { for index in indexes { failures[index] = failure } }
+                }
+                return failures
+            }
+            for index in missing {
+                if let failure = failures[index] {
+                    songs[index].error = failure
+                } else {
+                    songs[index].addedToLibrary = true
+                }
+            }
+            timing["librarySeconds"] = seconds(since: mark)
+
+            mark = clock.now
+            var next = 0
+            /// Puts the next run of songs Music shows into the playlist, in the order given.
+            func addRun(final: Bool) async throws {
+                let run = MusicCatalogAdd.nextRun(of: songs, from: next, final: final)
+                if !run.trackIDs.isEmpty {
+                    _ = try await self.executeAppleScript(
+                        MusicPlaylistScripts.source,
+                        calling: MusicPlaylistScripts.addTracks(playlistID: job.playlistID, trackIDs: run.trackIDs)
+                    )
+                    for index in next ..< run.next where songs[index].trackID != nil {
+                        songs[index].addedToPlaylist = true
+                    }
+                }
+                next = run.next
+            }
+            let deadline = clock.now + wait
+            while true {
+                try await addRun(final: false)
+                timing["waitSeconds"] = seconds(since: mark)
+                await save()
+                guard songs.contains(where: \.isAwaited), clock.now < deadline else { break }
+                try await Task.sleep(for: .seconds(3))
+                try await lookUp()
+            }
+            try await addRun(final: true)
+            timing["waitSeconds"] = seconds(since: mark)
+            await save(finished: true)
+        } catch {
+            await save(finished: true, failure: error.localizedDescription)
+        }
     }
 
     /// Runs a handler of a script that sends Apple events to Music, off the main thread.

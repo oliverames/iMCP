@@ -179,10 +179,67 @@ final class MusicPlaylistWritesTests: XCTestCase {
         XCTAssertThrowsError(try MusicPlaylistWrites.validatedAddition(trackIDs: [.string(track)], catalogIDs: many))
     }
 
-    func testTheFindHandlerTakesTheSongAsArguments() {
-        let call = MusicPlaylistScripts.findTrack(name: "A \" quote", artist: "B", album: "C")
-        XCTAssertEqual(call.name, "findtrack")
-        XCTAssertEqual(call.parameters, [.string("A \" quote"), .string("B"), .string("C")])
-        XCTAssertTrue(MusicPlaylistScripts.source.contains("on findtrack(trackName, trackArtist, trackAlbum)"))
+    func testTheFindHandlerTakesTheSongsAsArguments() {
+        let songs = [
+            MusicCatalogAdd.Song(catalogID: "1", title: "A \" quote", artistName: "B", albumTitle: "C"),
+            MusicCatalogAdd.Song(catalogID: "2", title: "D", artistName: "E", albumTitle: ""),
+        ]
+        let call = MusicPlaylistScripts.findTracks(songs)
+        XCTAssertEqual(call.name, "findtracks")
+        XCTAssertEqual(call.parameters, [.strings(["A \" quote", "D"]), .strings(["B", "E"]), .strings(["C", ""])])
+        XCTAssertTrue(MusicPlaylistScripts.source.contains("on findtracks(trackNames, trackArtists, trackAlbums)"))
+    }
+
+    /// Songs go into the playlist in the order asked for: a song Music hasn't shown yet holds back the
+    /// ones after it until it appears, or until nothing more is coming.
+    func testCatalogSongsReachThePlaylistInOrder() {
+        func song(_ id: String, track: String? = nil, error: String? = nil, added: Bool = false)
+            -> MusicCatalogAdd.Song
+        {
+            MusicCatalogAdd.Song(catalogID: id, trackID: track, addedToPlaylist: added, error: error)
+        }
+        var songs = [song("1", track: "T1"), song("2", error: "gone"), song("3"), song("4", track: "T4")]
+        var run = MusicCatalogAdd.nextRun(of: songs, from: 0, final: false)
+        XCTAssertEqual(run.trackIDs, ["T1"])
+        XCTAssertEqual(run.next, 2)
+
+        // Nothing more until song 3 shows up.
+        run = MusicCatalogAdd.nextRun(of: songs, from: 2, final: false)
+        XCTAssertEqual(run.trackIDs, [])
+        XCTAssertEqual(run.next, 2)
+        songs[2].trackID = "T3"
+        run = MusicCatalogAdd.nextRun(of: songs, from: 2, final: false)
+        XCTAssertEqual(run.trackIDs, ["T3", "T4"])
+        XCTAssertEqual(run.next, 4)
+
+        // At the end, a song that never showed up is passed over and stays pending.
+        let late = [song("1"), song("2", track: "T2")]
+        run = MusicCatalogAdd.nextRun(of: late, from: 0, final: true)
+        XCTAssertEqual(run.trackIDs, ["T2"])
+        XCTAssertEqual(late[0].value(finished: true).objectValue?["pending"], true)
+        XCTAssertNil(late[1].value(finished: true).objectValue?["pending"])
+    }
+
+    func testAJobReportsItsCountsAndOnlyTheSongsStillOutstanding() async throws {
+        let jobs = MusicCatalogAdd.Jobs()
+        let job = await jobs.start(
+            playlistID: "0123456789ABCDEF",
+            songs: ["1", "2", "3"].map { MusicCatalogAdd.Song(catalogID: $0) }
+        )
+        await jobs.update(job.id) { job in
+            job.songs[0].trackID = "T1"
+            job.songs[0].addedToPlaylist = true
+            job.songs[1].error = "No song in the Apple Music catalog has this ID."
+        }
+        let found = await jobs.job(job.id.uppercased())
+        let running = try XCTUnwrap(found?.value().objectValue)
+        XCTAssertEqual(running["status"], "running")
+        XCTAssertEqual(running["total"], 3)
+        XCTAssertEqual(running["addedToPlaylist"], 1)
+        XCTAssertEqual(running["failed"], 1)
+        XCTAssertEqual(running["pending"], 1)
+        XCTAssertEqual(running["catalog"]?.arrayValue?.count, 2)
+        let missing = await jobs.job("nope")
+        XCTAssertNil(missing)
     }
 }
